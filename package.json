@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "description": "GrassSky — 第一人称自然观赏漫游游戏（Tauri 2 + TypeScript + Three.js WebGPURenderer/TSL）",
+  "license": "Apache-2.0",
   "packageManager": "pnpm@11.7.0",
   "engines": {
     "node": ">=22"

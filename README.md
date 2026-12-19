@@ -23,6 +23,10 @@ pnpm build          # 类型检查 + 生产构建到 dist/
 
 开发调试：可在地址后加 `?backend=webgl2` 强制使用 WebGL2 后端（M1 起生效）。
 
+## 许可协议
+
+本项目采用 [Apache License 2.0](LICENSE) 开源协议。Copyright © 2026 Lurenjia-PasserbyA.
+
 ## 文档
 
 - [`docs/PRD.md`](docs/PRD.md) — 需求文档（扩充版）
