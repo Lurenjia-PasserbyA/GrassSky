@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GrassSky</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0d1117;
+        color: #d7e0ea;
+        font-family: system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      }
+      body {
+        display: grid;
+        place-items: center;
+      }
+      .boot {
+        text-align: center;
+        line-height: 1.9;
+      }
+      .boot small {
+        opacity: 0.55;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="boot">
+      <div id="status">GrassSky · 正在检查运行环境…</div>
+      <small>M0 已完成 · M1 地形与漫游待接入</small>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
