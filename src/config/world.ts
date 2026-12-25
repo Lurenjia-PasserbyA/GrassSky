@@ -56,4 +56,148 @@ export const SPAWN = {
   searchRadius: 1200,
   /** 可接受的坡度上限（度） */
   maxSlopeDeg: 15,
+  /** 出生点需高出水位的余量（米，M3.5 水位 -8 m 时避免开局在水下） */
+  minAboveWater: 2.5,
 } as const;
+
+// ============================================================================
+// M2：草地 + 全局风场
+// ============================================================================
+
+/** 草分圈：从上一圈 endRadius 起，到本圈 endRadius 止（米），density 单位为 株/m² */
+export interface GrassRing {
+  readonly endRadius: number;
+  readonly density: number;
+}
+
+export interface GrassConfig {
+  /** 分圈表（M0 5.3 基线：25 / 10 / 4 / 1.5 株每平米）；最后一圈的 endRadius 为最大半径上限 */
+  readonly rings: readonly GrassRing[];
+  /** 世界对齐的草块边长（米）：实例按块缓存，跨块拼成一条实例缓冲 */
+  readonly blockSize: number;
+  /** 相机移动超过该距离（米）才重新评估块与圈的归属 */
+  readonly rebuildMoveDist: number;
+  /** 圈边界的滞回宽度（米），防止相机在圈边界附近来回时块反复换圈 */
+  readonly boundaryHysteresis: number;
+  /** 草可生长的最大坡度（度），超过则不长草 */
+  readonly maxSlopeDeg: number;
+  /** 单株叶宽（米）与高度范围（米） */
+  readonly bladeWidth: number;
+  readonly bladeHeightMin: number;
+  readonly bladeHeightMax: number;
+  /** 每帧用于生成草块的时间片预算（毫秒） */
+  readonly buildBudgetMs: number;
+  /** 淡出起点 = radius × fadeStartFrac，到 radius 处完全淡出 */
+  readonly fadeStartFrac: number;
+  /** 风摆：最大摆幅（米）、时间角频率（rad/s）、空间相位波长（米） */
+  readonly windAmplitude: number;
+  readonly windFrequency: number;
+  readonly windSpatialWavelength: number;
+  /** 强度阵列缓存上限（块），超出后淘汰不在当前视野内的块 */
+  readonly maxCachedBlocks: number;
+  /** 面板草密度倍率的范围 */
+  readonly densityScaleRange: { readonly min: number; readonly max: number; readonly step: number };
+}
+
+export const GRASS: GrassConfig = {
+  rings: [
+    { endRadius: 20, density: 25 },
+    { endRadius: 40, density: 10 },
+    { endRadius: 70, density: 4 },
+    { endRadius: 160, density: 1.5 },
+  ],
+  blockSize: 8,
+  rebuildMoveDist: 4,
+  boundaryHysteresis: 1.2,
+  maxSlopeDeg: 30,
+  bladeWidth: 0.06,
+  bladeHeightMin: 0.32,
+  bladeHeightMax: 0.62,
+  buildBudgetMs: 1.5,
+  fadeStartFrac: 0.8,
+  windAmplitude: 0.32,
+  windFrequency: 2.1,
+  windSpatialWavelength: 9,
+  maxCachedBlocks: 1600,
+  densityScaleRange: { min: 0.2, max: 2, step: 0.1 },
+};
+
+export interface WindConfig {
+  /** 基础风向（度；0=+X 方向，逆时针为正） */
+  readonly baseDirDeg: number;
+  /** 基础强度（归一化 0..1） */
+  readonly baseStrength: number;
+  /** 阵风幅度上限（归一化 0..1） */
+  readonly gustAmp: number;
+  /** 两个阵风分量的周期（秒） */
+  readonly gustPeriodA: number;
+  readonly gustPeriodB: number;
+  /** 基础风向缓慢摆动的周期（秒）与摆幅（度） */
+  readonly turnPeriodSec: number;
+  readonly turnRangeDeg: number;
+  /** 空间采样：相位波长（米）与强度扰动比例 */
+  readonly spatialWavelength: number;
+  readonly spatialJitter: number;
+  /** 面板风强倍率范围 */
+  readonly strengthScaleRange: { readonly min: number; readonly max: number; readonly step: number };
+}
+
+export const WIND: WindConfig = {
+  baseDirDeg: 45,
+  baseStrength: 0.35,
+  gustAmp: 0.35,
+  gustPeriodA: 3.7,
+  gustPeriodB: 8.3,
+  turnPeriodSec: 120,
+  turnRangeDeg: 20,
+  spatialWavelength: 12,
+  spatialJitter: 0.15,
+  strengthScaleRange: { min: 0, max: 2.5, step: 0.05 },
+};
+
+// ============================================================================
+// M3.5：水系统（A10）
+// ============================================================================
+export interface WaterConfig {
+  /** 全局水位（米）：地形高度低于该值即为水域 */
+  readonly waterLevel: number;
+  /** 浅滩 / 深水参考深度（米），用于颜色渐变 */
+  readonly shallowDepth: number;
+  readonly deepDepth: number;
+  /** 波纹强度基线（面板倍率 0..3 相乘） */
+  readonly waveStrength: number;
+  /** 波纹空间频率（1/米） */
+  readonly waveScale: number;
+  /** 岸线白沫强度 0..1 */
+  readonly shorelineFoam: number;
+  /** 水面网格分辨率（每边顶点数，33×33） */
+  readonly gridVerts: number;
+  /** 涉水判定：水深超过该值开始减速（米） */
+  readonly wadeDepth: number;
+  /** 涉水时水平速度倍率 */
+  readonly wadeSlow: number;
+  /** 草排除的水岸余量（米）：y < waterLevel + 该值 不长草 */
+  readonly grassShoreMargin: number;
+  /** 水域评估采样网格（每边采样点数） */
+  readonly evalGrid: number;
+  /** 面板水位可调范围（米） */
+  readonly levelRange: { readonly min: number; readonly max: number; readonly step: number };
+  /** 面板波纹强度倍率范围 */
+  readonly strengthScaleRange: { readonly min: number; readonly max: number; readonly step: number };
+}
+
+export const WATER: WaterConfig = {
+  waterLevel: -8,
+  shallowDepth: 0.6,
+  deepDepth: 6,
+  waveStrength: 1,
+  waveScale: 0.12,
+  shorelineFoam: 0.5,
+  gridVerts: 33,
+  wadeDepth: 0.25,
+  wadeSlow: 0.75,
+  grassShoreMargin: 0.15,
+  evalGrid: 9,
+  levelRange: { min: -40, max: 12, step: 0.5 },
+  strengthScaleRange: { min: 0, max: 3, step: 0.1 },
+};

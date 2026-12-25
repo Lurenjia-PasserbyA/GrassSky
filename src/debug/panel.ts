@@ -19,7 +19,9 @@ import {
   type FeelPresetId,
 } from '../config/controls';
 import type { BackendKind } from '../utils/types';
+import { GRASS, WIND } from '../config/world';
 import type { StatsSnapshot } from './stats';
+import { buttonGroup, el, infoRow, sliderRow, statCell, switchRow } from './widgets';
 
 export interface PanelHandlers {
   setQuality(id: QualityId): void;
@@ -28,6 +30,10 @@ export interface PanelHandlers {
   setSensitivity(scale: number): void;
   setHeadBob(v: { enabled: boolean; scale: number }): void;
   setFeelPreset(id: FeelPresetId): void;
+  /** M2：风强倍率（0 = 无风） */
+  setWindScale(scale: number): void;
+  /** M2：草密度倍率 */
+  setGrassDensity(scale: number): void;
 }
 
 export interface PanelInit {
@@ -37,6 +43,8 @@ export interface PanelInit {
   sensitivityScale: number;
   headBob: { enabled: boolean; scale: number };
   feelPreset: FeelPresetId;
+  windScale: number;
+  grassDensity: number;
 }
 
 export interface PanelStateInfo {
@@ -57,6 +65,10 @@ export interface PanelStateInfo {
   quality: QualityId;
   feelPreset: FeelPresetId;
   headBob: { enabled: boolean; scale: number };
+  windScale: number;
+  grassDensity: number;
+  grassInstances: number;
+  grassPending: number;
 }
 
 export interface DebugPanelHandle {
@@ -65,130 +77,6 @@ export interface DebugPanelHandle {
   setQuality(id: QualityId): void;
   update(info: PanelStateInfo): void;
   dispose(): void;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className !== undefined) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-interface StatCell {
-  value: HTMLElement;
-}
-
-function statCell(parent: HTMLElement, label: string, unit: string): StatCell {
-  const cell = el('div', 'gs-stat');
-  const l = el('label', 'gs-stat__label', label);
-  const row = el('div', 'gs-stat__row');
-  const value = el('output', 'gs-stat__value', '—');
-  const u = el('i', 'gs-stat__unit', unit);
-  row.append(value, u);
-  cell.append(l, row);
-  parent.appendChild(cell);
-  return { value };
-}
-
-function infoRow(parent: HTMLElement, label: string): HTMLElement {
-  const row = el('div', 'gs-info');
-  const k = el('span', 'gs-info__key', label);
-  const v = el('span', 'gs-info__val', '—');
-  row.append(k, v);
-  parent.appendChild(row);
-  return v;
-}
-
-interface SliderOpts {
-  min: number;
-  max: number;
-  step: number;
-  value: number;
-  format: (v: number) => string;
-}
-
-function sliderRow(
-  parent: HTMLElement,
-  label: string,
-  opts: SliderOpts,
-  onInput: (v: number) => void,
-): { input: HTMLInputElement; out: HTMLElement } {
-  const row = el('div', 'gs-row');
-  const head = el('div', 'gs-row__head');
-  const name = el('span', 'gs-row__name', label);
-  const out = el('output', 'gs-row__value', opts.format(opts.value));
-  head.append(name, out);
-  const wrap = el('div', 'gs-slider-wrap');
-  const input = el('input', 'gs-slider');
-  input.type = 'range';
-  input.min = String(opts.min);
-  input.max = String(opts.max);
-  input.step = String(opts.step);
-  input.value = String(opts.value);
-  input.addEventListener('input', () => {
-    const v = Number(input.value);
-    out.textContent = opts.format(v);
-    onInput(v);
-  });
-  wrap.append(input);
-  row.append(head, wrap);
-  parent.appendChild(row);
-  return { input, out };
-}
-
-function switchRow(
-  parent: HTMLElement,
-  label: string,
-  checked: boolean,
-  onChange: (checked: boolean) => void,
-): HTMLInputElement {
-  const row = el('label', 'gs-row gs-row--switch');
-  const name = el('span', 'gs-row__name', label);
-  const input = el('input', 'gs-switch');
-  input.type = 'checkbox';
-  input.checked = checked;
-  input.addEventListener('change', () => onChange(input.checked));
-  const track = el('i', 'gs-switch__track');
-  row.append(name, input, track);
-  parent.appendChild(row);
-  return input;
-}
-
-interface ButtonGroup<T extends string> {
-  setActive(id: T): void;
-}
-
-function buttonGroup<T extends string>(
-  parent: HTMLElement,
-  label: string,
-  items: ReadonlyArray<{ id: T; label: string }>,
-  active: T,
-  onPick: (id: T) => void,
-): ButtonGroup<T> {
-  const row = el('div', 'gs-row gs-row--stack');
-  const head = el('div', 'gs-row__head');
-  head.append(el('span', 'gs-row__name', label));
-  row.append(head);
-  const group = el('div', 'gs-buttons');
-  const btns = new Map<T, HTMLButtonElement>();
-  for (const it of items) {
-    const b = el('button', 'gs-mbtn', it.label);
-    b.type = 'button';
-    if (it.id === active) b.classList.add('is-active');
-    b.addEventListener('click', () => {
-      for (const [id, btn] of btns) btn.classList.toggle('is-active', id === it.id);
-      onPick(it.id);
-    });
-    btns.set(it.id, b);
-    group.append(b);
-  }
-  row.append(group);
-  parent.appendChild(row);
-  return {
-    setActive(id: T): void {
-      for (const [k, btn] of btns) btn.classList.toggle('is-active', k === id);
-    },
-  };
 }
 
 export function createDebugPanel(init: PanelInit, handlers: PanelHandlers): DebugPanelHandle {
@@ -224,6 +112,7 @@ export function createDebugPanel(init: PanelInit, handlers: PanelHandlers): Debu
   const cardWorld = el('section', 'gs-card gs-card--metal');
   const outPos = infoRow(cardWorld, '坐标');
   const outChunk = infoRow(cardWorld, '区块 64m');
+  const outGrass = infoRow(cardWorld, '草实例');
   const outBackend = infoRow(cardWorld, '渲染后端');
   const outMem = infoRow(cardWorld, '显存估算');
 
@@ -269,6 +158,32 @@ export function createDebugPanel(init: PanelInit, handlers: PanelHandlers): Debu
       format: (v) => `${v.toFixed(1)}×`,
     },
     (v) => handlers.setSensitivity(v),
+  );
+
+  const windSlider = sliderRow(
+    cardCtrl,
+    '风强',
+    {
+      min: WIND.strengthScaleRange.min,
+      max: WIND.strengthScaleRange.max,
+      step: WIND.strengthScaleRange.step,
+      value: init.windScale,
+      format: (v) => `${v.toFixed(2)}×`,
+    },
+    (v) => handlers.setWindScale(v),
+  );
+
+  const grassSlider = sliderRow(
+    cardCtrl,
+    '草密度',
+    {
+      min: GRASS.densityScaleRange.min,
+      max: GRASS.densityScaleRange.max,
+      step: GRASS.densityScaleRange.step,
+      value: init.grassDensity,
+      format: (v) => `${v.toFixed(1)}×`,
+    },
+    (v) => handlers.setGrassDensity(v),
   );
 
   const bobState = { ...init.headBob };
@@ -342,6 +257,7 @@ export function createDebugPanel(init: PanelInit, handlers: PanelHandlers): Debu
           : 'LOD 分布 —';
       outPos.textContent = `x ${info.x.toFixed(1)}  y ${info.y.toFixed(1)}  z ${info.z.toFixed(1)}`;
       outChunk.textContent = info.chunkLabel;
+      outGrass.textContent = `${(info.grassInstances / 1000).toFixed(1)}k 株${info.grassPending > 0 ? ` · 待建 ${info.grassPending} 块` : ''}`;
       outBackend.textContent = `${info.backendKind} · ${info.adapterLabel}`;
       outMem.textContent = `${(s.counters.resourceBytes / (1024 * 1024)).toFixed(1)} MB · ${s.counters.drawCalls} draw · ${(s.counters.triangles / 1000).toFixed(0)}k 三角`;
 
@@ -354,14 +270,10 @@ export function createDebugPanel(init: PanelInit, handlers: PanelHandlers): Debu
         fovSlider.input.value = String(info.fovDeg);
         fovSlider.out.textContent = `${info.fovDeg.toFixed(0)}°`;
       }
-      if (document.activeElement !== sensSlider.input) {
-        sensSlider.input.value = String(info.sensitivityScale);
-        sensSlider.out.textContent = `${info.sensitivityScale.toFixed(1)}×`;
-      }
-      if (document.activeElement !== bobSlider.input) {
-        bobSlider.input.value = String(info.headBob.scale);
-        bobSlider.out.textContent = `${info.headBob.scale.toFixed(1)}×`;
-      }
+      sensSlider.sync(info.sensitivityScale);
+      bobSlider.sync(info.headBob.scale);
+      windSlider.sync(info.windScale);
+      grassSlider.sync(info.grassDensity);
       bobSwitch.checked = info.headBob.enabled;
       bobState.enabled = info.headBob.enabled;
       bobState.scale = info.headBob.scale;

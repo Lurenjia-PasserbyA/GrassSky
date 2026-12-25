@@ -115,6 +115,14 @@ export class PlayerController {
     this.prevPitch = s.pitch;
   }
 
+  /** 涉水交互参数（M3.5，由主循环注入；null = 不启用） */
+  private water: { level: number; wadeDepth: number; slow: number } | null = null;
+
+  /** 设置水位与涉水减速参数（level 变化时由主循环重新调用） */
+  setWaterInteraction(level: number, wadeDepth: number, slow: number): void {
+    this.water = { level, wadeDepth, slow };
+  }
+
   fixedUpdate(dtSec: number, move: InputSnapshot, look: LookDelta): void {
     const s = this.st;
     const cfg = this.cfg;
@@ -141,7 +149,11 @@ export class PlayerController {
       mr /= mLen;
     }
     const hasInput = mLen > 1e-3;
-    const speed = move.walk ? cfg.walkSpeed : move.sprint ? cfg.sprintSpeed : cfg.moveSpeed;
+    let speed = move.walk ? cfg.walkSpeed : move.sprint ? cfg.sprintSpeed : cfg.moveSpeed;
+    // M3.5：涉水减速 —— 脚下地形低于 (水位 - 涉水判定深度) 时水平速度 × wadeSlow
+    if (this.water !== null) {
+      if (this.height.sampleHeight(s.x, s.z) < this.water.level - this.water.wadeDepth) speed *= this.water.slow;
+    }
     const sinY = Math.sin(s.yaw);
     const cosY = Math.cos(s.yaw);
     // yaw=0 朝 -Z：forward = (-sinY, -cosY)，right = (cosY, -sinY)

@@ -12,6 +12,10 @@ export interface SpawnOptions {
   readonly searchRadius: number;
   /** 可接受的坡度上限（度） */
   readonly maxSlopeDeg: number;
+  /** 水位（米）：提供时必须同时提供 minAboveWater，用于排除水下/水边出生点（M3.5） */
+  readonly waterLevel?: number;
+  /** 出生点需高出水位的最小余量（米） */
+  readonly minAboveWater?: number;
 }
 
 export interface SpawnPoint {
@@ -21,8 +25,10 @@ export interface SpawnPoint {
 
 export function findSpawnPoint(height: HeightField, opts: SpawnOptions): SpawnPoint {
   const maxSlopeRad = (opts.maxSlopeDeg * Math.PI) / 180;
+  const minY = opts.waterLevel !== undefined && opts.minAboveWater !== undefined ? opts.waterLevel + opts.minAboveWater : -Infinity;
+  const acceptable = (x: number, z: number, slope: number): boolean => slope <= maxSlopeRad && height.sampleHeight(x, z) >= minY;
   const originSlope = height.sampleSlope(0, 0);
-  if (originSlope <= maxSlopeRad) return { x: 0, z: 0 };
+  if (acceptable(0, 0, originSlope)) return { x: 0, z: 0 };
 
   let best: SpawnPoint & { slope: number } = { x: 0, z: 0, slope: originSlope };
   const rings = Math.max(1, Math.round(opts.searchRadius / opts.searchStep));
@@ -34,8 +40,8 @@ export function findSpawnPoint(height: HeightField, opts: SpawnOptions): SpawnPo
       const x = Math.cos(a) * r;
       const z = Math.sin(a) * r;
       const slope = height.sampleSlope(x, z);
-      if (slope <= maxSlopeRad) return { x, z };
-      if (slope < best.slope) best = { x, z, slope };
+      if (acceptable(x, z, slope)) return { x, z };
+      if (height.sampleHeight(x, z) >= minY && slope < best.slope) best = { x, z, slope };
     }
   }
   return { x: best.x, z: best.z };

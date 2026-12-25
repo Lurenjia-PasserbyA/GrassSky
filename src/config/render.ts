@@ -18,8 +18,11 @@ export const RENDER = {
   /** 远平面 = 视距 + farMargin */
   farMargin: 600,
 
-  // 天空底色（M1 先用纯色，M3 替换为散射天空）
+  // 天空底色（M1 纯色；M3 起由 SkyPass 天空着色器绘制，背景色仅作兜底）
   clearColor: '#9fc3e6',
+  // M3 天空基色（sRGB）
+  skyDayZenith: '#3f74c4',
+  skyDayHorizon: '#b9d8f2',
 
   // 固定太阳（M1 静态；M3 由时间系统驱动）
   sunDir: { x: 0.42, y: 0.72, z: 0.35 },
@@ -36,6 +39,8 @@ export const RENDER = {
   grassDryColor: '#8a9a4a',
   soilColor: '#6f5a3e',
   rockColor: '#8b8a84',
+  sandColor: '#c9b489',
+  grassDeepColor: '#2f4d1c',
 
   // 雾（距离 × 高度衰减）
   fogColor: '#b7cfe4',

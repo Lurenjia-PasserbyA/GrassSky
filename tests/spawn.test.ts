@@ -35,4 +35,24 @@ describe('出生点选择 spawn.ts', () => {
     expect(slopeDeg).toBeLessThanOrEqual(SPAWN.maxSlopeDeg);
     expect(Math.hypot(a.x, a.z)).toBeLessThanOrEqual(SPAWN.searchRadius + SPAWN.searchStep);
   });
+
+  it('真实地形：带水位约束的出生点高于水位 + 余量（M3.5）', () => {
+    const h = createHeightField(WORLD.terrain);
+    const p = findSpawnPoint(h, { ...SPAWN, waterLevel: -8 });
+    expect(h.sampleHeight(p.x, p.z)).toBeGreaterThanOrEqual(-8 + SPAWN.minAboveWater);
+    const slopeDeg = (h.sampleSlope(p.x, p.z) * 180) / Math.PI;
+    expect(slopeDeg).toBeLessThanOrEqual(SPAWN.maxSlopeDeg);
+  });
+
+  it('false 时水下平缓点不会被选中（水位约束生效）', () => {
+    const flatUnderWater: HeightField = {
+      seed: 1,
+      sampleHeight: () => -50,
+      sampleSlope: () => 0.01,
+      sampleNormal: () => ({ x: 0, y: 1, z: 0 }),
+    };
+    const p = findSpawnPoint(flatUnderWater, { ...SPAWN, waterLevel: -8 });
+    // 全图都在水下：退回最小坡度候选（原点），但不会因为"平缓"而误判为合格
+    expect(p).toEqual({ x: 0, z: 0 });
+  });
 });

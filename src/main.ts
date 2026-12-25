@@ -1,7 +1,8 @@
 /**
- * GrassSky 入口（M1：地形 + 第一人称漫游）。
+ * GrassSky 入口（M2：地形 + 第一人称漫游 + 草地与全局风场）。
  * 职责：唯一装配点 —— 探测后端 → 创建地形/流式/渲染 pass/玩家/输入/HUD/调试面板 → 启动固定步长主循环。
- * 数据流：输入 → PlayerController → TerrainStreamer → TerrainPass → RendererBackend → 屏幕；StatsCollector → DebugPanel。
+ * 数据流：输入 → PlayerController → TerrainStreamer / GrassScheduler → passes → RendererBackend → 屏幕；
+ *         WindSystem + Environment → 全局 uniform（G）→ 所有着色器；StatsCollector → DebugPanel。
  */
 import './debug/panel.css';
 import {
@@ -20,7 +21,7 @@ import {
   type QualityPreset,
 } from './config/quality';
 import { RENDER } from './config/render';
-import { SPAWN, WORLD } from './config/world';
+import { GRASS, SPAWN, WATER, WIND, WORLD } from './config/world';
 import { EventBus, type EventMap } from './core/events';
 import { createLogger } from './core/logger';
 import { GameLoop } from './core/loop';
@@ -30,12 +31,17 @@ import { StatsCollector } from './debug/stats';
 import { PlayerController } from './player/controller';
 import { InputSource } from './player/input';
 import { createBackend, type BackendPreference, type FrameContext, type RenderPass } from './render/backend';
+import { GrassPass } from './render/passes/grass-pass';
 import { TerrainPass } from './render/passes/terrain-pass';
+import { syncGlobals } from './render/shaders/globals';
 import { clamp } from './utils/math';
 import type { CameraState, FrameCounters } from './utils/types';
+import { GrassScheduler } from './world/grass/schedule';
+import { createEnvironment, writeStaticDayEnvironment } from './world/sky/environment';
 import { createHeightField } from './world/terrain/height';
 import { findSpawnPoint } from './world/terrain/spawn';
 import { TerrainStreamer } from './world/terrain/streamer';
+import { WindSystem } from './world/weather/wind';
 
 const log = createLogger('main');
 
@@ -58,12 +64,28 @@ async function bootstrap(): Promise<void> {
   log.info(`渲染后端就绪：${backend.caps.kind}（${backend.caps.adapterLabel}）`);
   bus.emit('backend:ready', { kind: backend.caps.kind });
 
+  // —— 环境与风（M2：静态白昼环境；M3 起由时间/天气驱动） ——
+  const env = createEnvironment();
+  writeStaticDayEnvironment(env);
+  const wind = new WindSystem(WIND, WORLD.terrain.seed);
+  let windScale = 1;
+  const waterLevel: number = WATER.waterLevel;
+
   // —— 地形流式 + 地形 pass ——
   const streamer = new TerrainStreamer(WORLD.terrain, height, bus);
   streamer.setLimits(viewDistance, quality.terrainMaxTiles);
   const terrainPass = new TerrainPass(WORLD.terrain, height, bus, quality);
   await terrainPass.attach(backend);
   backend.registerPass(terrainPass);
+
+  // —— 草地：调度器 + 渲染 pass ——
+  let grassDensity = 1;
+  const grassScheduler = new GrassScheduler(GRASS, height, WORLD.terrain.seed, quality);
+  grassScheduler.setWaterLevel(waterLevel, WATER.grassShoreMargin);
+  grassScheduler.setDensityScale(grassDensity);
+  const grassPass = new GrassPass(grassScheduler, GRASS);
+  await grassPass.attach(backend);
+  backend.registerPass(grassPass);
 
   // —— 输入与玩家 ——
   let feelPreset: FeelPresetId = DEFAULT_FEEL_PRESET;
@@ -72,12 +94,13 @@ async function bootstrap(): Promise<void> {
   const input = new InputSource(sensitivity * sensitivityScale, KEYMAP);
   input.attach(canvas);
 
-  const spawn = findSpawnPoint(height, SPAWN);
+  const spawn = findSpawnPoint(height, { ...SPAWN, waterLevel: WATER.waterLevel });
   const player = new PlayerController(feelPreset, height, spawn.x, spawn.z);
   log.info(`出生点 (${spawn.x.toFixed(1)}, ${spawn.z.toFixed(1)})，坡度 ${((height.sampleSlope(spawn.x, spawn.z) * 180) / Math.PI).toFixed(1)}°`);
   let fovDeg: number = RENDER.defaultFovDeg;
   const headBob = { enabled: FEEL_PRESETS[feelPreset].headBob.enabled, scale: 1 };
   player.setHeadBob(headBob);
+  player.setWaterInteraction(waterLevel, WATER.wadeDepth, WATER.wadeSlow);
 
   // —— HUD ——
   const hud = createHud();
@@ -90,15 +113,19 @@ async function bootstrap(): Promise<void> {
   // —— 渲染帧数据（复用对象，避免每帧分配） ——
   const cameraState: CameraState = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
   const counters: FrameCounters = { drawCalls: 0, triangles: 0, instances: 0, resourceBytes: 0 };
-  const passes: RenderPass[] = [terrainPass];
+  const passes: RenderPass[] = [terrainPass, grassPass];
+  let aspect = 1;
 
   const resize = (): void => {
-    backend.resize(Math.max(1, window.innerWidth), Math.max(1, window.innerHeight), window.devicePixelRatio || 1);
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    aspect = w / h;
+    backend.resize(w, h, window.devicePixelRatio || 1);
   };
   window.addEventListener('resize', resize);
   resize();
 
-  // —— 质量档切换（A8：面板可调，无需重启） ——
+  // —— 质量档切换（面板可调，无需重启） ——
   let panelRef: ReturnType<typeof createDebugPanel> | null = null;
   const applyQuality = (id: QualityId): void => {
     if (id === quality.id) return;
@@ -106,12 +133,13 @@ async function bootstrap(): Promise<void> {
     quality = QUALITY_PRESETS[id];
     viewDistance = quality.terrainViewDistance;
     streamer.setLimits(viewDistance, quality.terrainMaxTiles);
+    grassScheduler.setQuality(quality);
     backend.setQuality(quality);
     terrainPass.setQuality(quality);
     resize();
     bus.emit('quality:changed', { from, to: id, reason: 'manual' });
     panelRef?.setQuality(id);
-    log.info(`质量档位 → ${id}（视距 ${viewDistance} m，瓦片上限 ${quality.terrainMaxTiles}）`);
+    log.info(`质量档位 → ${id}（视距 ${viewDistance} m，草半径 ${quality.grassRadius} m，上限 ${quality.grassMaxInstances} 株）`);
   };
 
   const panel = createDebugPanel(
@@ -122,6 +150,8 @@ async function bootstrap(): Promise<void> {
       sensitivityScale,
       headBob: { ...headBob },
       feelPreset,
+      windScale,
+      grassDensity,
     },
     {
       setQuality: (id) => applyQuality(id),
@@ -148,6 +178,14 @@ async function bootstrap(): Promise<void> {
         input.setSensitivity(sensitivity * sensitivityScale);
         log.info(`手感预设 → ${id}`);
       },
+      setWindScale: (scale) => {
+        windScale = clamp(scale, WIND.strengthScaleRange.min, WIND.strengthScaleRange.max);
+        wind.setStrengthScale(windScale);
+      },
+      setGrassDensity: (scale) => {
+        grassDensity = clamp(scale, GRASS.densityScaleRange.min, GRASS.densityScaleRange.max);
+        grassScheduler.setDensityScale(grassDensity);
+      },
     },
   );
   panelRef = panel;
@@ -169,8 +207,10 @@ async function bootstrap(): Promise<void> {
     { fixedDt, maxStepsPerFrame: 5 },
     (dt) => {
       elapsedSec += dt;
+      wind.update(elapsedSec);
       player.fixedUpdate(dt, input.consumeMove(), input.consumeLook());
       streamer.update(player.state.x, player.state.z, dt);
+      grassScheduler.update(player.state.x, player.state.z);
     },
     (alpha, frameDtSec) => {
       player.getCameraState(alpha, cameraState);
@@ -179,10 +219,22 @@ async function bootstrap(): Promise<void> {
       counters.instances = 0;
       counters.resourceBytes = 0;
 
+      syncGlobals({
+        elapsedSec,
+        env,
+        wind: wind.state,
+        grassRadius: quality.grassRadius,
+        waterLevel,
+        siderealAngle: 0,
+        moonIllumination: 1,
+      });
+
       const frame: FrameContext = {
         camera: cameraState,
         fovDeg,
         viewDistance,
+        aspect,
+        env,
         elapsedSec,
         fixedDtSec: fixedDt,
         alpha,
@@ -198,6 +250,7 @@ async function bootstrap(): Promise<void> {
         lastPanelUpdate = elapsedSec;
         const s = player.state;
         const st = streamer.stats;
+        const gst = grassScheduler.stats;
         panel.update({
           snapshot: stats.snapshot,
           tilesRendered: st.rendered,
@@ -216,23 +269,28 @@ async function bootstrap(): Promise<void> {
           quality: quality.id,
           feelPreset,
           headBob: { ...headBob },
+          windScale,
+          grassDensity,
+          grassInstances: gst.instances,
+          grassPending: gst.pendingBlocks,
         });
       }
     },
   );
 
-  // 启动提示在首帧渲染前移除
   const bootEl = document.getElementById('boot');
   if (bootEl) bootEl.remove();
 
   loop.start();
-  log.info('M1 启动完成：点击画面进入第一人称漫游（F3 调试面板）');
+  log.info('M2 启动完成：点击画面进入漫游（F3 调试面板）');
 
   window.addEventListener('beforeunload', () => {
     loop.stop();
     input.detach();
     hud.dispose();
     panel.dispose();
+    grassPass.dispose();
+    grassScheduler.dispose();
     terrainPass.dispose();
     backend.dispose();
   });

@@ -4,6 +4,7 @@
  *       createBackend 由 three-backend.ts 实现并在此重导出。
  */
 import type { Scene } from 'three';
+import type { Environment } from '../world/sky/environment';
 import type { QualityPreset } from '../config/quality';
 import type { BackendKind, CameraState, FrameCounters } from '../utils/types';
 
@@ -20,6 +21,10 @@ export interface FrameContext {
   readonly fovDeg: number;
   /** 当前视距（米）：相机远平面 = 视距 + farMargin */
   readonly viewDistance: number;
+  /** 视口宽高比（宽 / 高） */
+  readonly aspect: number;
+  /** 当前帧统一环境参数（光照/雾/天空/天气权重） */
+  readonly env: Environment;
   /** 逻辑时间累计（秒） */
   readonly elapsedSec: number;
   readonly fixedDtSec: number;
