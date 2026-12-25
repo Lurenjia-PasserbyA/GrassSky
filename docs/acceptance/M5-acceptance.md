@@ -136,21 +136,33 @@ $ pnpm tauri info      → 配置被 CLI 2.13.1 正常解析（CSP、frontendDis
   ✘ webkit2gtk-4.1: not installed   ← 本机缺系统库，无法本机打包 Linux 安装包
 ```
 
-本机（云主机）**未执行** `pnpm tauri build`：Ubuntu 22.04 软件源无 `libwebkit2gtk-4.1-dev`，也无 GPU 运行 WebKitGTK。三平台打包交由 `.github/workflows/build.yml`（Ubuntu 22.04 装依赖、Windows NSIS、macOS dmg）；首次 CI 运行结果见 Actions 页面 / 提交状态。
+本机（云主机）**未执行** `pnpm tauri build`：Ubuntu 22.04 软件源无 `libwebkit2gtk-4.1-dev`，也无 GPU 运行 WebKitGTK。三平台打包交由 `.github/workflows/build.yml` 在 GitHub Actions 上执行。
 
-### 5.4 验收对照（M0 §M5）
+### 5.4 GitHub Actions 首次运行（提交 `c6a3c09` → run 51762948885，后续重跑同 run）
+
+| Job | 结果 | 产物 / 说明 |
+|-----|------|-------------|
+| Web · 类型检查 / 单测 / 构建 | ✅ success（约 1 min） | `grasssky-web-dist` 280 KB（gzip 后） |
+| 浏览器冒烟（CDP，无头 Chromium） | ✅ success（约 1 min） | runner 自带 Chrome + 软件渲染，`pnpm test:e2e` 11/11 通过；上传 `grasssky-e2e-screens` 245 KB |
+| Tauri 打包 · Windows (NSIS) | ✅ success（约 3 分 55 秒） | `grasssky-windows` 3.17 MB（NSIS 安装包） |
+| Tauri 打包 · Linux (deb) | ✅ success（约 2 分 46 秒） | `grasssky-linux` 5.75 MB（deb 安装包） |
+| Tauri 打包 · macOS (dmg) | ⏳ 排队（首次运行在队列等待 15 分钟未分配到 `macos-latest` 运行器被 GitHub 取消；重跑后仍在排队） | 需在 macOS runner 可用时重跑 `gh run rerun <run-id>` 或本地 `pnpm tauri build` |
+
+> 结论：Tauri 2 壳在 Windows 与 Linux 上已由 CI 证明可编译出安装包；macOS 仅受 GitHub 托管 runner 排队影响，尚未产出 dmg。
+
+### 5.5 验收对照（M0 §M5）
 
 | # | 验收项 | 结果 | 说明 |
 |---|--------|------|------|
-| 1 | 至少一个平台完成安装 → 启动 → 可玩；另两平台打包产物生成 | ⚠ 未在本机完成 | 本机缺 WebKitGTK 4.1；已交付完整 `src-tauri/` 配置 + 三平台 CI 流水线，需在 Actions 或开发机实机确认 |
+| 1 | 至少一个平台完成安装 → 启动 → 可玩；另两平台打包产物生成 | ⚠ 部分完成 | CI 已产出 Windows NSIS（3.17 MB）与 Linux deb（5.75 MB）安装包；macOS dmg 因 runner 排队未生成；"安装 → 启动 → 可玩"需在有 GPU 的实机确认（本机无 GPU/WebKitGTK） |
 | 2 | 不支持 WebGPU 自动回退 WebGL2 并在日志/面板标明 | ✅ | 本机无 `navigator.gpu`，自动回退 WebGL2，日志 `渲染后端就绪：webgl2（…SwiftShader…）`、面板"渲染后端 webgl2 · …"、引导页后端行、软件渲染 Toast |
 | 3 | 档位切换无需重启 | ✅ | 中/高/低档 e2e 与 M4 冒烟热切换验证；首启引导、设置页、F3 面板三处入口 |
-| 4 | 启动到可玩 ≤ 5 s；安装包体积记录 | ⚠ 软件渲染下未测 | 本机 SwiftShader 4 FPS，`boot` 层在后端就绪即移除；帧率/启动时间需真机 GPU 验证；安装包体积待 CI 产物回填 |
+| 4 | 启动到可玩 ≤ 5 s；安装包体积记录 | ⚠ 启动耗时未测 / 体积已记录 | 安装包：Windows NSIS 3.17 MB、Linux deb 5.75 MB、Web dist 280 KB（gzip）；本机 SwiftShader 4 FPS 无法代表真机启动耗时，需实机 GPU 验证 |
 | 5 | 断网运行正常；无 GPU 环境提示不白屏 | ✅（无 GPU 部分）/ 离线待真机 | 页面零外部网络请求；SwiftShader 下正常渲染并 Toast 提示"检测到软件渲染…" |
 
 ## 6. 已知限制与下一步
 
-1. **Tauri 安装包未本机验证**：云主机无 `libwebkit2gtk-4.1-dev`、无 GPU；CI 三平台构建为唯一打包证据来源。后续在 Windows 主力机执行 `pnpm tauri build` 完成"安装 → 启动 → 可玩"与安装包体积、启动耗时记录。
+1. **Tauri 安装包实机运行未验证**：云主机无 `libwebkit2gtk-4.1-dev`、无 GPU；CI 已成功产出 Windows NSIS 与 Linux deb 安装包（macOS dmg 因 runner 排队取消，需重跑）。后续在 Windows 主力机安装 NSIS 包完成"安装 → 启动 → 可玩"与启动耗时、WebGPU 路径验证，并在 macOS runner 可用时重跑 workflow 取得 dmg。
 2. **VM 仅有 SwiftShader 软件 WebGL2（约 4 FPS）**：无法在真机验证 WebGPU 路径、帧率上限、自动降档从超高草密度触发（单帧即 ~250 ms，逻辑已在 `stats.test.ts` 单测覆盖，M4 冒烟已验证 P95 触发与冷却）。
 3. **中档跨 LOD 接缝**：约 900 m 外 327 m 高山在 16 m/8 m 采样交界处可见裙边断面（高档/超高档 8 m 采样下不明显）；后续可把"子瓦片与邻居层级差 ≤ 1"作为约束或在裙边使用邻瓦片高度采样。
 4. **M3 可选流星未实现**：其余星空要素（星等/闪烁、银河、尘带、月相与光晕）已完成。
