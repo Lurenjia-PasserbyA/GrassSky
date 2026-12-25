@@ -1,0 +1,552 @@
+/* ==========================================================================
+   GrassSky · UI 样式（A9 中文极简 HUD + A11 拟物控制面板）
+   纯 CSS 实现木纹 / 拉丝金属 / 磨砂玻璃质感，不依赖任何外部图片资源。
+   ========================================================================== */
+
+:root {
+  --gs-font: system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+  --gs-mono: 'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  --gs-ink: #efe6d6;
+  --gs-ink-dim: rgba(239, 230, 214, 0.62);
+  --gs-brass: #d9b36c;
+  --gs-brass-hi: #f6ddab;
+  --gs-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+}
+
+/* ---------- 画布与页面 ---------- */
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #0d1117;
+  color: var(--gs-ink);
+  font-family: var(--gs-font);
+}
+
+#view {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  outline: none;
+  cursor: crosshair;
+}
+
+.gs-boot {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  z-index: 5;
+  pointer-events: none;
+  color: var(--gs-ink-dim);
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
+.gs-boot[hidden] {
+  display: none;
+}
+
+.gs-boot--error {
+  pointer-events: auto;
+  background: rgba(10, 12, 16, 0.86);
+  color: #ffb4a8;
+  padding: 24px;
+  text-align: center;
+  white-space: pre-wrap;
+}
+
+/* ---------- HUD（准星 + 提示） ---------- */
+.gs-hud {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  user-select: none;
+}
+
+.gs-hud[hidden] {
+  display: none;
+}
+
+.gs-crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.7);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.4),
+    0 0 6px rgba(255, 255, 255, 0.35);
+  opacity: 0.62;
+}
+
+.gs-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 34px;
+  transform: translate(-50%, 0);
+  max-width: calc(100vw - 32px);
+  padding: 9px 20px;
+  border-radius: 999px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  color: #f3ead9;
+  background: linear-gradient(180deg, rgba(52, 42, 32, 0.86), rgba(24, 19, 14, 0.9));
+  border: 1px solid rgba(255, 236, 204, 0.16);
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 240, 214, 0.16);
+  transition:
+    opacity 0.35s ease,
+    transform 0.35s ease;
+}
+
+.gs-hud.is-locked .gs-hint {
+  opacity: 0;
+  transform: translate(-50%, 8px);
+}
+
+/* ---------- 调试面板（拟物） ---------- */
+.gs-panel {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  width: 344px;
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+  z-index: 20;
+  color: var(--gs-ink);
+  font-size: 13px;
+  line-height: 1.45;
+  user-select: none;
+  filter: drop-shadow(0 12px 26px rgba(0, 0, 0, 0.5));
+}
+
+.gs-panel[hidden] {
+  display: none;
+}
+
+/* 标题栏：深色胡桃木 */
+.gs-panel__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 14px 14px 0 0;
+  border: 1px solid rgba(15, 9, 4, 0.85);
+  border-bottom: none;
+  background:
+    linear-gradient(180deg, rgba(255, 228, 186, 0.2), rgba(255, 228, 186, 0) 42%),
+    repeating-linear-gradient(91deg, #4b3423 0 3px, #553c29 3px 8px, #46301f 8px 12px, #503826 12px 15px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 232, 196, 0.28),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.45);
+  cursor: default;
+}
+
+.gs-panel__title {
+  flex: 1 1 auto;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: #f4e4c8;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
+}
+
+.gs-panel__plaque {
+  display: none;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 5px;
+  font-family: var(--gs-mono);
+  font-size: 12px;
+  color: #3a2a12;
+  background: linear-gradient(180deg, #f3d79c, #c69a4e);
+  border: 1px solid rgba(60, 36, 8, 0.8);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 1px 2px rgba(0, 0, 0, 0.5);
+  text-shadow: 0 1px 0 rgba(255, 240, 200, 0.45);
+}
+
+.gs-panel.collapsed {
+  width: auto;
+}
+
+.gs-panel.collapsed .gs-panel__bar {
+  border-radius: 12px;
+  border-bottom: 1px solid rgba(15, 9, 4, 0.85);
+}
+
+.gs-panel.collapsed .gs-panel__title,
+.gs-panel.collapsed .gs-panel__body {
+  display: none;
+}
+
+.gs-panel.collapsed .gs-panel__plaque {
+  display: inline-flex;
+}
+
+.gs-plaque-btn {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid rgba(10, 6, 2, 0.85);
+  color: #f0dcb6;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  background: linear-gradient(180deg, #6e5238, #4a3421);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 230, 190, 0.35),
+    0 1px 2px rgba(0, 0, 0, 0.55);
+}
+
+.gs-plaque-btn:active {
+  transform: translateY(1px);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.6);
+}
+
+.gs-panel__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  overflow-y: auto;
+  border: 1px solid rgba(15, 9, 4, 0.85);
+  border-top: none;
+  border-radius: 0 0 14px 14px;
+  background:
+    linear-gradient(180deg, rgba(24, 20, 16, 0.94), rgba(16, 13, 10, 0.94));
+  scrollbar-width: thin;
+  scrollbar-color: #5b4630 transparent;
+}
+
+/* 卡片：三种材质底板 */
+.gs-card {
+  border-radius: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(0, 0, 0, 0.6);
+}
+
+.gs-card--wood {
+  background:
+    linear-gradient(180deg, rgba(255, 230, 190, 0.12), rgba(255, 230, 190, 0) 38%),
+    repeating-linear-gradient(93deg, #3e2c1e 0 4px, #46321f 4px 9px, #3a281a 9px 14px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 232, 196, 0.18),
+    inset 0 -4px 8px rgba(0, 0, 0, 0.4),
+    0 2px 4px rgba(0, 0, 0, 0.5);
+}
+
+.gs-card--metal {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.02) 30%, rgba(0, 0, 0, 0.18)),
+    repeating-linear-gradient(90deg, #8c9096 0 1px, #7c8086 1px 3px, #868a90 3px 4px, #757980 4px 6px);
+  color: #16181b;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.5),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.3),
+    0 2px 4px rgba(0, 0, 0, 0.5);
+}
+
+.gs-card--metal .gs-info__key {
+  color: rgba(16, 18, 22, 0.7);
+}
+
+.gs-card--metal .gs-info__val {
+  color: #0f1114;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.gs-card--glass {
+  background:
+    linear-gradient(160deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.03) 40%, rgba(0, 0, 0, 0.1)),
+    rgba(44, 52, 60, 0.55);
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+    0 2px 4px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 性能读数（6 格） */
+.gs-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.gs-stat {
+  padding: 5px 8px 6px;
+  border-radius: 6px;
+  background: rgba(12, 8, 5, 0.55);
+  border: 1px solid rgba(0, 0, 0, 0.55);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.55);
+}
+
+.gs-stat__label {
+  display: block;
+  font-size: 11px;
+  color: var(--gs-ink-dim);
+  letter-spacing: 0.04em;
+}
+
+.gs-stat__row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.gs-stat__value {
+  font-family: var(--gs-mono);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--gs-brass-hi);
+  text-shadow: 0 0 6px rgba(246, 221, 171, 0.25);
+}
+
+.gs-stat__unit {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--gs-ink-dim);
+}
+
+.gs-levels {
+  margin-top: 7px;
+  font-family: var(--gs-mono);
+  font-size: 11px;
+  color: rgba(239, 230, 214, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 信息行（金属卡） */
+.gs-info {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 1px 0;
+  font-size: 12px;
+}
+
+.gs-info__key {
+  flex: 0 0 auto;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.gs-info__val {
+  flex: 1 1 auto;
+  text-align: right;
+  font-family: var(--gs-mono);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 控件行 */
+.gs-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.gs-row--switch {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+
+.gs-row--switch input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gs-row__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gs-row__name {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: rgba(239, 230, 214, 0.86);
+}
+
+.gs-row__value {
+  font-family: var(--gs-mono);
+  font-size: 12px;
+  color: var(--gs-brass-hi);
+}
+
+/* 滑轨：内嵌凹槽 + 黄铜圆钮 */
+.gs-slider-wrap {
+  padding: 0 2px;
+}
+
+.gs-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.gs-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #1b1612, #2a221b);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.8),
+    0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.gs-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -5px;
+  border-radius: 50%;
+  border: 1px solid #4d3413;
+  background:
+    radial-gradient(circle at 35% 30%, #fff2cf 0 12%, transparent 35%),
+    radial-gradient(circle at 50% 45%, #e9c27a, #a8782f 70%, #6f4c1a);
+  box-shadow:
+    0 2px 4px rgba(0, 0, 0, 0.65),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.gs-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #1b1612, #2a221b);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.gs-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid #4d3413;
+  background: radial-gradient(circle at 35% 30%, #fff2cf 0 12%, transparent 35%), radial-gradient(circle at 50% 45%, #e9c27a, #a8782f 70%, #6f4c1a);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.65);
+}
+
+.gs-slider:active::-webkit-slider-thumb {
+  filter: brightness(1.12);
+}
+
+/* 拨杆开关 */
+.gs-switch__track {
+  position: relative;
+  flex: 0 0 auto;
+  width: 42px;
+  height: 20px;
+  border-radius: 10px;
+  border: 1px solid rgba(0, 0, 0, 0.7);
+  background: linear-gradient(180deg, #15120f, #2b241d);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.75);
+  transition: background 0.15s ease;
+}
+
+.gs-switch__track::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #f4f0e8, #9a9388 70%, #6c665c);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+  transition: transform 0.15s ease;
+}
+
+.gs-switch:checked + .gs-switch__track {
+  background: linear-gradient(180deg, #5b7a45, #86a85f);
+}
+
+.gs-switch:checked + .gs-switch__track::after {
+  transform: translateX(22px);
+}
+
+/* 机械按键组 */
+.gs-buttons {
+  display: flex;
+  gap: 6px;
+}
+
+.gs-mbtn {
+  flex: 1 1 0;
+  padding: 6px 4px;
+  border-radius: 7px;
+  border: 1px solid rgba(8, 5, 2, 0.85);
+  font-family: var(--gs-font);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: #e9dcc4;
+  cursor: pointer;
+  background: linear-gradient(180deg, #5d4b3a, #3c2f23 55%, #33271d);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 204, 0.28),
+    0 2px 0 #1c140d,
+    0 3px 6px rgba(0, 0, 0, 0.5);
+  transition: transform 0.08s ease;
+}
+
+.gs-mbtn:active {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 204, 0.18),
+    0 0 0 #1c140d,
+    inset 0 2px 4px rgba(0, 0, 0, 0.55);
+}
+
+.gs-mbtn.is-active {
+  color: #33230c;
+  background: linear-gradient(180deg, #f6ddab, #cfa056 60%, #b8883f);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.6),
+    0 2px 0 #5e4117,
+    0 0 10px rgba(246, 221, 171, 0.28);
+  text-shadow: 0 1px 0 rgba(255, 240, 205, 0.5);
+}
+
+@media (max-width: 520px) {
+  .gs-panel {
+    width: calc(100vw - 24px);
+    top: 12px;
+    right: 12px;
+  }
+
+  .gs-hint {
+    font-size: 11.5px;
+    padding: 8px 14px;
+  }
+}
