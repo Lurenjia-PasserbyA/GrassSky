@@ -44,6 +44,10 @@ export const RENDER = {
   soilColor: '#6f5a3e',
   rockColor: '#8b8a84',
   sandColor: '#c9b489',
+  // M3.5 水色
+  waterShallowColor: '#3f8a9a',
+  waterDeepColor: '#0e2a44',
+  waterFoamColor: '#eef6f8',
   grassDeepColor: '#2f4d1c',
 
   // 雾（距离 × 高度衰减）

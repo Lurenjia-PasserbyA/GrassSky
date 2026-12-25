@@ -40,6 +40,8 @@ export const G = {
   sunVisibility: uniform(1),
   /** 当前水深基准（米）与水面时间相位 */
   waterLevel: uniform(-8),
+  /** 水面波纹振幅（米）：WATER.waveStrength × 面板倍率 */
+  waveStrength: uniform(1),
   /** 草的淡出半径与淡出起点（米） */
   grassRadius: uniform(130),
   grassFadeStart: uniform(104),
@@ -65,6 +67,8 @@ export interface GlobalsFrameInput {
   readonly wind: Readonly<WindState>;
   readonly grassRadius: number;
   readonly waterLevel: number;
+  /** 波纹倍率（面板） */
+  readonly waveScale: number;
   readonly siderealAngle: number;
   readonly moonIllumination: number;
 }
@@ -98,6 +102,7 @@ export function syncGlobals(i: GlobalsFrameInput): void {
   G.cloudCoverage.value = e.cloudCoverage;
   G.sunVisibility.value = e.sunVisibility;
   G.waterLevel.value = i.waterLevel;
+  G.waveStrength.value = i.waveScale;
   G.grassRadius.value = i.grassRadius;
   G.grassFadeStart.value = i.grassRadius * 0.8;
   G.siderealAngle.value = i.siderealAngle;

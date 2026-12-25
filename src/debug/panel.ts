@@ -20,7 +20,7 @@ import {
 } from '../config/controls';
 import type { BackendKind } from '../utils/types';
 import { formatHours } from '../core/time';
-import { GRASS, TIME, WEATHER, WIND, type WeatherId } from '../config/world';
+import { GRASS, TIME, WATER, WEATHER, WIND, type WeatherId } from '../config/world';
 import type { StatsSnapshot } from './stats';
 import { buttonGroup, el, infoRow, sliderRow, statCell, switchRow } from './widgets';
 
@@ -43,6 +43,10 @@ export interface PanelHandlers {
   jumpTime(hours: number): void;
   /** M3/M4：切换天气档（带过渡） */
   setWeather(id: WeatherId): void;
+  /** M3.5：全局水位（米） */
+  setWaterLevel(level: number): void;
+  /** M3.5：水面波纹倍率 */
+  setWaveScale(scale: number): void;
 }
 
 export interface PanelInit {
@@ -57,6 +61,8 @@ export interface PanelInit {
   timeScale: number;
   timePaused: boolean;
   weather: WeatherId;
+  waterLevel: number;
+  waveScale: number;
 }
 
 export interface PanelStateInfo {
@@ -86,6 +92,9 @@ export interface PanelStateInfo {
   timeScale: number;
   timePaused: boolean;
   weather: WeatherId;
+  waterLevel: number;
+  waveScale: number;
+  waterTiles: number;
 }
 
 export interface DebugPanelHandle {
@@ -130,6 +139,7 @@ export function createDebugPanel(init: PanelInit, handlers: PanelHandlers): Debu
   const outPos = infoRow(cardWorld, '坐标');
   const outChunk = infoRow(cardWorld, '区块 64m');
   const outTime = infoRow(cardWorld, '时刻');
+  const outWater = infoRow(cardWorld, '水域瓦片');
   const outGrass = infoRow(cardWorld, '草实例');
   const outBackend = infoRow(cardWorld, '渲染后端');
   const outMem = infoRow(cardWorld, '显存估算');
@@ -202,6 +212,32 @@ export function createDebugPanel(init: PanelInit, handlers: PanelHandlers): Debu
       format: (v) => `${v.toFixed(1)}×`,
     },
     (v) => handlers.setGrassDensity(v),
+  );
+
+  // —— M3.5：水位与波纹 ——
+  const waterLevelSlider = sliderRow(
+    cardCtrl,
+    '水位',
+    {
+      min: WATER.levelRange.min,
+      max: WATER.levelRange.max,
+      step: WATER.levelRange.step,
+      value: init.waterLevel,
+      format: (v) => `${v.toFixed(1)} m`,
+    },
+    (v) => handlers.setWaterLevel(v),
+  );
+  const waveSlider = sliderRow(
+    cardCtrl,
+    '波纹',
+    {
+      min: WATER.strengthScaleRange.min,
+      max: WATER.strengthScaleRange.max,
+      step: WATER.strengthScaleRange.step,
+      value: init.waveScale,
+      format: (v) => `${v.toFixed(1)}×`,
+    },
+    (v) => handlers.setWaveScale(v),
   );
 
   // —— M3：时间与天气 ——
@@ -311,6 +347,9 @@ export function createDebugPanel(init: PanelInit, handlers: PanelHandlers): Debu
       outPos.textContent = `x ${info.x.toFixed(1)}  y ${info.y.toFixed(1)}  z ${info.z.toFixed(1)}`;
       outChunk.textContent = info.chunkLabel;
       outTime.textContent = `${formatHours(info.hours)} · 第 ${info.day + 1} 天`;
+      outWater.textContent = `${info.waterTiles} 块`;
+      waterLevelSlider.sync(info.waterLevel);
+      waveSlider.sync(info.waveScale);
       timeSlider.sync(info.hours);
       timeScaleSlider.sync(timeStepIdx(info.timeScale));
       pauseSwitch.checked = info.timePaused;

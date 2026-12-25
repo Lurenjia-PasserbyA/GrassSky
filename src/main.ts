@@ -34,6 +34,7 @@ import { InputSource } from './player/input';
 import { createBackend, type BackendPreference, type FrameContext, type RenderPass } from './render/backend';
 import { GrassPass } from './render/passes/grass-pass';
 import { SkyPass } from './render/passes/sky-pass';
+import { WaterPass } from './render/passes/water-pass';
 import { TerrainPass } from './render/passes/terrain-pass';
 import { syncGlobals } from './render/shaders/globals';
 import { clamp } from './utils/math';
@@ -79,7 +80,8 @@ async function bootstrap(): Promise<void> {
   const solarParams = { latitudeDeg: TIME.latitudeDeg, dayOfYear: TIME.dayOfYear, moonPhase: TIME.moonPhaseStart };
   const wind = new WindSystem(WIND, WORLD.terrain.seed);
   let windScale = 1;
-  const waterLevel: number = WATER.waterLevel;
+  let waterLevel: number = WATER.waterLevel;
+  let waveScale = 1;
 
   // —— 天空 pass（必须最先绘制） ——
   const skyPass = new SkyPass();
@@ -101,6 +103,11 @@ async function bootstrap(): Promise<void> {
   const grassPass = new GrassPass(grassScheduler, GRASS);
   await grassPass.attach(backend);
   backend.registerPass(grassPass);
+
+  // —— 水面 pass（监听 chunk 生命周期，仅对含水瓦片建网格） ——
+  const waterPass = new WaterPass(WATER, height, bus);
+  await waterPass.attach(backend);
+  backend.registerPass(waterPass);
 
   // —— 输入与玩家 ——
   let feelPreset: FeelPresetId = DEFAULT_FEEL_PRESET;
@@ -128,7 +135,7 @@ async function bootstrap(): Promise<void> {
   // —— 渲染帧数据（复用对象，避免每帧分配） ——
   const cameraState: CameraState = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
   const counters: FrameCounters = { drawCalls: 0, triangles: 0, instances: 0, resourceBytes: 0 };
-  const passes: RenderPass[] = [skyPass, terrainPass, grassPass];
+  const passes: RenderPass[] = [skyPass, terrainPass, waterPass, grassPass];
   let aspect = 1;
 
   const resize = (): void => {
@@ -170,6 +177,8 @@ async function bootstrap(): Promise<void> {
       timeScale: time.state.scale,
       timePaused: time.state.paused,
       weather: weather.current,
+      waterLevel,
+      waveScale,
     },
     {
       setQuality: (id) => applyQuality(id),
@@ -203,6 +212,16 @@ async function bootstrap(): Promise<void> {
       setGrassDensity: (scale) => {
         grassDensity = clamp(scale, GRASS.densityScaleRange.min, GRASS.densityScaleRange.max);
         grassScheduler.setDensityScale(grassDensity);
+      },
+      setWaterLevel: (level) => {
+        waterLevel = clamp(level, WATER.levelRange.min, WATER.levelRange.max);
+        waterPass.setWaterLevel(waterLevel);
+        grassScheduler.setWaterLevel(waterLevel, WATER.grassShoreMargin);
+        player.setWaterInteraction(waterLevel, WATER.wadeDepth, WATER.wadeSlow);
+        log.info(`水位 → ${waterLevel.toFixed(1)} m`);
+      },
+      setWaveScale: (scale) => {
+        waveScale = clamp(scale, WATER.strengthScaleRange.min, WATER.strengthScaleRange.max);
       },
       setTimePaused: (paused) => {
         if (paused) time.pause();
@@ -263,6 +282,7 @@ async function bootstrap(): Promise<void> {
         wind: wind.state,
         grassRadius: quality.grassRadius,
         waterLevel,
+        waveScale: WATER.waveStrength * waveScale,
         siderealAngle: celestial.siderealAngle,
         moonIllumination: celestial.moonIllumination,
       });
@@ -316,6 +336,9 @@ async function bootstrap(): Promise<void> {
           timeScale: time.state.scale,
           timePaused: time.state.paused,
           weather: weather.current,
+          waterLevel,
+          waveScale,
+          waterTiles: waterPass.stats.tiles,
         });
       }
     },
@@ -325,7 +348,7 @@ async function bootstrap(): Promise<void> {
   if (bootEl) bootEl.remove();
 
   loop.start();
-  log.info('M3 启动完成：昼夜循环 + 天空星空（点击画面漫游，F3 调试面板）');
+  log.info('M3.5 启动完成：昼夜天空 + 草地风场 + 水域（点击画面漫游，F3 调试面板）');
 
   window.addEventListener('beforeunload', () => {
     loop.stop();
@@ -333,6 +356,7 @@ async function bootstrap(): Promise<void> {
     hud.dispose();
     panel.dispose();
     skyPass.dispose();
+    waterPass.dispose();
     grassPass.dispose();
     grassScheduler.dispose();
     terrainPass.dispose();
