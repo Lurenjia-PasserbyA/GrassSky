@@ -6,7 +6,9 @@
 import type { FeelPresetId } from '../config/controls';
 import type { QualityId } from '../config/quality';
 import { downloadLogs } from '../core/logger';
+import { saveSettings, type StoredSettings } from '../core/storage';
 import { mountSettingsPage, type SettingsHandle, type SettingsInit } from '../debug/settings';
+import { showOnboarding, type OnboardingHandle } from './onboarding';
 
 export interface AppSettingsDeps {
   read(): SettingsInit;
@@ -37,4 +39,31 @@ export function mountAppSettings(deps: AppSettingsDeps): SettingsHandle {
     setFogEnabled: deps.setFogEnabled,
     exportLogs: () => downloadLogs(),
   });
+}
+
+/** 防抖持久化：读取最新运行态 → saveSettings（默认 250ms 合并连续拖动；immediate 用于卸载前强制落盘） */
+export function createPersister(read: () => StoredSettings, delayMs = 250): (immediate?: boolean) => void {
+  let timer = 0;
+  const write = (): void => {
+    timer = 0;
+    saveSettings(read());
+  };
+  return (immediate = false): void => {
+    if (timer) window.clearTimeout(timer);
+    if (immediate) write();
+    else timer = window.setTimeout(write, delayMs);
+  };
+}
+
+export interface FirstRunDeps {
+  initialQuality: QualityId;
+  backendKind: string;
+  adapterLabel: string;
+  onChoose(id: QualityId): void;
+}
+
+/** 首次启动（或 ?onboarding=1）显示引导；返回句柄便于卸载时清理 */
+export function maybeShowFirstRun(force: boolean, deps: FirstRunDeps): OnboardingHandle | null {
+  if (!force) return null;
+  return showOnboarding({ ...deps, initialQuality: deps.initialQuality });
 }

@@ -73,58 +73,119 @@ export class QuadtreeLod {
   }
 
   /**
-   * 选择本帧叶子瓦片。
-   * 遍历顺序：根瓦片按距离从近到远；子瓦片亦按距离排序，保证 maxTiles 紧张时优先保留近处细分。
+   * 选择本帧叶子瓦片（按屏幕空间误差优先的 best-first 细分，最小堆）。
+   * 误差度量 = 顶点间距 spacing / max(相机到瓦片距离, 1)：粗瓦片贴脸（如 4096m 根瓦片在 120m 外，spacing 64m）
+   * 误差极大，会优先被细分；同一根子树内自然沿相机所在象限逐级细分，远处保持粗粒度。
+   * 拆分一次使叶子总数 +3；当堆顶（误差最大）的可拆分叶子都会超预算时停止拆分，其余候选直接作为叶子。
    */
   select(camX: number, camZ: number, opts: QuadtreeSelectOptions = {}): QuadtreeSelectResult {
     const viewDist = opts.viewDistance ?? this.viewDistance;
     const maxTiles = opts.maxTiles ?? Infinity;
     const prevSplit = opts.prevSplitKeys;
-    const { splitFactor, leaveHysteresis, rootSize, minTileSize } = this.cfg;
-    const maxLevel = Math.max(0, Math.round(Math.log2(rootSize / minTileSize)));
-
-    const tiles: TileDescriptor[] = [];
+    const { splitFactor, leaveHysteresis, rootSize } = this.cfg;
+    const maxLevel = Math.max(0, Math.round(Math.log2(rootSize / this.cfg.minTileSize)));
     const splitKeys = new Set<string>();
 
-    // 覆盖相机 ± viewDist 的根瓦片
+    const makeChildren = (t: TileDescriptor): TileDescriptor[] => {
+      const h = t.size / 2;
+      const bx = t.ix * 2;
+      const bz = t.iz * 2;
+      const lv = t.level + 1;
+      const mk = (ix: number, iz: number, ox: number, oz: number): TileDescriptor => ({
+        ...t, key: `${lv}/${ix}/${iz}`, level: lv, ix, iz, size: h, originX: ox, originZ: oz, spacing: h / t.gridN,
+      });
+      return [
+        mk(bx, bz, t.originX, t.originZ),
+        mk(bx + 1, bz, t.originX + h, t.originZ),
+        mk(bx, bz + 1, t.originX, t.originZ + h),
+        mk(bx + 1, bz + 1, t.originX + h, t.originZ + h),
+      ];
+    };
+
+    // 最大堆：键 = 屏幕空间误差 ≈ 顶点间距 / 距离（误差越大越优先细分；堆顶为当前误差最大的叶子）
+    interface HeapItem {
+      t: TileDescriptor;
+      d: number;
+      e: number;
+    }
+    const errOf = (t: TileDescriptor, d: number): number => t.spacing / Math.max(d, 1);
+    const heap: HeapItem[] = [];
+    const swap = (i: number, j: number): void => {
+      const tmp = heap[i]!;
+      heap[i] = heap[j]!;
+      heap[j] = tmp;
+    };
+    const push = (t: TileDescriptor): void => {
+      const d = distToTile(camX, camZ, t);
+      if (d > viewDist) return; // 整块在视距外：不入堆（子瓦片比父瓦片更远，可能是出界的兄弟）
+      heap.push({ t, d, e: errOf(t, d) });
+      let i = heap.length - 1;
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (heap[p]!.e >= heap[i]!.e) break;
+        swap(p, i);
+        i = p;
+      }
+    };
+    const pop = (): HeapItem => {
+      const top = heap[0]!;
+      const last = heap.pop()!;
+      if (heap.length > 0) {
+        heap[0] = last;
+        let i = 0;
+        for (;;) {
+          const l = i * 2 + 1;
+          const r = l + 1;
+          let m = i;
+          if (l < heap.length && heap[l]!.e > heap[m]!.e) m = l;
+          if (r < heap.length && heap[r]!.e > heap[m]!.e) m = r;
+          if (m === i) break;
+          swap(i, m);
+          i = m;
+        }
+      }
+      return top;
+    };
+
+    // 覆盖相机 ± viewDist 的根瓦片（仅保留距离 ≤ viewDist 的）
     const ix0 = Math.floor((camX - viewDist) / rootSize);
     const ix1 = Math.floor((camX + viewDist) / rootSize);
     const iz0 = Math.floor((camZ - viewDist) / rootSize);
     const iz1 = Math.floor((camZ + viewDist) / rootSize);
-    const roots: TileDescriptor[] = [];
     for (let iz = iz0; iz <= iz1; iz++) {
-      for (let ix = ix0; ix <= ix1; ix++) roots.push(this.makeTile(0, ix, iz));
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const t = this.makeTile(0, ix, iz);
+        push(t);
+      }
     }
-    roots.sort((a, b) => distToTile(camX, camZ, a) - distToTile(camX, camZ, b));
 
-    const visit = (t: TileDescriptor): void => {
-      const d = distToTile(camX, camZ, t);
-      if (d > viewDist) return;
+    const leaves: TileDescriptor[] = [];
+    let exhausted = false;
+    while (heap.length > 0) {
+      const { t, d } = pop();
+      if (d > viewDist) continue; // 父瓦片在视距内但子瓦片整块超出视距：直接丢弃（不渲染视距外瓦片）
+      if (exhausted) {
+        leaves.push(t);
+        continue;
+      }
       const wasSplit = prevSplit?.has(t.key) ?? false;
       const threshold = (wasSplit ? splitFactor * leaveHysteresis : splitFactor) * t.size;
-      const canSplit = t.level < maxLevel && d < threshold && tiles.length + 4 <= maxTiles;
-      if (!canSplit) {
-        tiles.push(t);
-        return;
+      const canSplit = t.level < maxLevel && d < threshold;
+      // 当前若把堆内其余候选都当叶子，加上 t（不拆）共 heap.length + 1 个；拆 t 则为 heap.length + 4 个
+      const allowSplit = canSplit && leaves.length + heap.length + 4 <= maxTiles;
+      if (allowSplit) {
+        splitKeys.add(t.key);
+        for (const c of makeChildren(t)) push(c);
+        continue;
       }
-      splitKeys.add(t.key);
-      const h = t.size / 2;
-      const children: TileDescriptor[] = [
-        { ...t, key: `${t.level + 1}/${t.ix * 2}/${t.iz * 2}`, level: t.level + 1, ix: t.ix * 2, iz: t.iz * 2, size: h, originX: t.originX, originZ: t.originZ, spacing: h / t.gridN },
-        { ...t, key: `${t.level + 1}/${t.ix * 2 + 1}/${t.iz * 2}`, level: t.level + 1, ix: t.ix * 2 + 1, iz: t.iz * 2, size: h, originX: t.originX + h, originZ: t.originZ, spacing: h / t.gridN },
-        { ...t, key: `${t.level + 1}/${t.ix * 2}/${t.iz * 2 + 1}`, level: t.level + 1, ix: t.ix * 2, iz: t.iz * 2 + 1, size: h, originX: t.originX, originZ: t.originZ + h, spacing: h / t.gridN },
-        { ...t, key: `${t.level + 1}/${t.ix * 2 + 1}/${t.iz * 2 + 1}`, level: t.level + 1, ix: t.ix * 2 + 1, iz: t.iz * 2 + 1, size: h, originX: t.originX + h, originZ: t.originZ + h, spacing: h / t.gridN },
-      ];
-      children.sort((a, b) => distToTile(camX, camZ, a) - distToTile(camX, camZ, b));
-      for (const c of children) visit(c);
-    };
-
-    for (const r of roots) visit(r);
-    if (tiles.length > maxTiles) {
-      // 硬上限兜底：按距离保留最近的叶子，保证近处细节优先
-      tiles.sort((a, b) => distToTile(camX, camZ, a) - distToTile(camX, camZ, b));
-      tiles.length = maxTiles;
+      leaves.push(t);
+      if (canSplit) exhausted = true; // 误差最大的可拆分叶子都超预算 → 其余同样不能拆
     }
-    return { tiles, splitKeys };
+    // 理论上不会超限；兜底防御（按距离保留最近叶子）
+    if (leaves.length > maxTiles) {
+      leaves.sort((a, b) => distToTile(camX, camZ, a) - distToTile(camX, camZ, b));
+      leaves.length = maxTiles;
+    }
+    return { tiles: leaves, splitKeys };
   }
 }

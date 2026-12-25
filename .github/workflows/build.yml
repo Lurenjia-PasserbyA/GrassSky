@@ -1,0 +1,129 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Web · 类型检查 / 单测 / 构建
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grasssky-web-dist
+          path: dist/
+          retention-days: 14
+
+  e2e:
+    name: 浏览器冒烟（CDP，无头 Chromium）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: 检测可用浏览器
+        id: chrome
+        run: |
+          if command -v google-chrome >/dev/null || command -v chromium >/dev/null || command -v chromium-browser >/dev/null; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: pnpm test:e2e
+        if: steps.chrome.outputs.ok == 'true'
+        run: pnpm test:e2e
+      - name: 上传冒烟截图
+        if: always() && steps.chrome.outputs.ok == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: grasssky-e2e-screens
+          path: docs/acceptance/screens/
+          retention-days: 14
+
+  tauri:
+    name: Tauri 打包 · ${{ matrix.label }}
+    needs: web
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows (NSIS)
+            platform: windows-latest
+            args: --bundles nsis
+            artifact: grasssky-windows
+            paths: |
+              src-tauri/target/release/bundle/nsis/*
+              src-tauri/target/release/grasssky.exe
+          - label: macOS (dmg)
+            platform: macos-latest
+            args: --bundles dmg
+            artifact: grasssky-macos
+            paths: |
+              src-tauri/target/release/bundle/dmg/*
+          - label: Linux (deb)
+            platform: ubuntu-22.04
+            args: --bundles deb
+            artifact: grasssky-linux
+            paths: |
+              src-tauri/target/release/bundle/deb/*
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux 打包依赖（WebKitGTK 4.1）
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: 构建安装包
+        run: pnpm tauri build ${{ matrix.args }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.paths }}
+          retention-days: 14
+          if-no-files-found: error

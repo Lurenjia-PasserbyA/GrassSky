@@ -72,6 +72,20 @@ describe('四叉树 LOD tiles.ts', () => {
     expect(distToTile(10, 10, center!)).toBe(0);
   });
 
+  it('预算紧张时按屏幕误差优先：相机附近不会残留巨型粗瓦片', () => {
+    // 相机靠近根瓦片角点（四块根瓦片交界）：旧实现按深度优先会把 4096m/64m 间距的根瓦片留在 120m 外
+    const camX = 63.5;
+    const camZ = 101.8;
+    const { tiles } = lod.select(camX, camZ, { viewDistance: 2800, maxTiles: 48 });
+    expect(tiles.length).toBeLessThanOrEqual(48);
+    const center = tiles.find((t) => contains(t, camX, camZ));
+    expect(center?.level).toBe(lod.maxLevel);
+    for (const t of tiles) {
+      if (distToTile(camX, camZ, t) < 500) expect(t.spacing).toBeLessThanOrEqual(16);
+      if (t.level === 0) expect(distToTile(camX, camZ, t)).toBeGreaterThan(2000);
+    }
+  });
+
   it('maxTiles 是叶子数量的硬上限', () => {
     for (const maxTiles of [4, 12, 20, 48]) {
       const { tiles } = lod.select(3, 7, { viewDistance: 2048, maxTiles });

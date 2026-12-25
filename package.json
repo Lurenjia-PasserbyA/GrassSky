@@ -1,7 +1,7 @@
 {
   "name": "grasssky",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.5.0",
   "type": "module",
   "description": "GrassSky — 第一人称自然观赏漫游游戏（Tauri 2 + TypeScript + Three.js WebGPURenderer/TSL）",
   "license": "Apache-2.0",
@@ -15,7 +15,11 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "test:e2e": "node scripts/smoke-e2e.mjs"
   },
   "dependencies": {
     "three": "^0.187.0"
