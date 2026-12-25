@@ -36,14 +36,16 @@ function patchValue(noise: (x: number, y: number) => number, x: number, z: numbe
   return 0.5 + 0.5 * noise(x / 23, z / 23);
 }
 
-export function scatterGrassBlock(req: ScatterRequest, height: HeightField, cfg: GrassConfig): GrassBuffer {
+export function scatterGrassBlock(req: ScatterRequest, height: HeightField, cfg: GrassConfig, scratch?: Float32Array): GrassBuffer {
   const block = cfg.blockSize;
   const originX = req.blockIx * block;
   const originZ = req.blockIz * block;
   const cell = 1 / Math.sqrt(Math.max(req.density, 1e-6));
   const cells = Math.max(1, Math.round(block / cell));
   const maxCount = cells * cells;
-  const out = new Float32Array(maxCount * GRASS_INSTANCE_STRIDE);
+  const need = maxCount * GRASS_INSTANCE_STRIDE;
+  // M4：优先复用调度器对象池提供的 scratch 缓冲（长度足够时零分配）
+  const out = scratch !== undefined && scratch.length >= need ? scratch : new Float32Array(need);
   const maxSlopeRad = (cfg.maxSlopeDeg * Math.PI) / 180;
   const minY = req.waterLevel + req.shoreMargin;
   const patchNoise = createSimplex2D((req.seed ^ 0x51ed270b) | 0);
@@ -88,6 +90,7 @@ export function scatterGrassBlock(req: ScatterRequest, height: HeightField, cfg:
       count++;
     }
   }
-  const data = out.length === count * GRASS_INSTANCE_STRIDE ? out : out.slice(0, count * GRASS_INSTANCE_STRIDE);
+  // 复用 scratch 时 data.length 可能大于 count×步长，调用方必须按 count 消费
+  const data = out.length === count * GRASS_INSTANCE_STRIDE ? out : out.length > count * GRASS_INSTANCE_STRIDE && scratch === out ? out : out.slice(0, count * GRASS_INSTANCE_STRIDE);
   return { count, data };
 }

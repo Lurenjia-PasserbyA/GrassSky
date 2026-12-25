@@ -1,41 +1,30 @@
 /**
- * GrassSky 入口（M2：地形 + 第一人称漫游 + 草地与全局风场）。
- * 职责：唯一装配点 —— 探测后端 → 创建地形/流式/渲染 pass/玩家/输入/HUD/调试面板 → 启动固定步长主循环。
- * 数据流：输入 → PlayerController → TerrainStreamer / GrassScheduler → passes → RendererBackend → 屏幕；
- *         WindSystem + Environment → 全局 uniform（G）→ 所有着色器；StatsCollector → DebugPanel。
+ * GrassSky 入口（M4）：唯一装配点 —— 后端 → 时间/天气/天体/风 → 流式/各 pass → 玩家/输入/HUD → 面板/设置 → 主循环。
+ * 数据流：输入 → PlayerController → TerrainStreamer / GrassScheduler → passes → RendererBackend；Time+Weather+天体 → Environment → G。
  */
 import './debug/panel.css';
-import {
-  DEFAULT_FEEL_PRESET,
-  FEEL_PRESETS,
-  HEAD_BOB_SCALE_RANGE,
-  KEYMAP,
-  SENSITIVITY_RANGE,
-  type FeelPresetId,
-} from './config/controls';
-import {
-  DEFAULT_QUALITY,
-  QUALITY_PRESETS,
-  TERRAIN_VIEW_DISTANCE_RANGE,
-  type QualityId,
-  type QualityPreset,
-} from './config/quality';
+import './debug/panel.css';
+import { QUALITY_LABELS, QualityController } from './app/quality-controller';
+import { DEFAULT_FEEL_PRESET, FEEL_PRESETS, HEAD_BOB_SCALE_RANGE, KEYMAP, SENSITIVITY_RANGE, type FeelPresetId } from './config/controls';
+import { AUTO_DEGRADE, DEFAULT_QUALITY, QUALITY_PRESETS, TERRAIN_VIEW_DISTANCE_RANGE, type QualityId } from './config/quality';
 import { RENDER } from './config/render';
 import { GRASS, SPAWN, TIME, WATER, WEATHER, WIND, WORLD, type WeatherId } from './config/world';
 import { EventBus, type EventMap } from './core/events';
 import { createLogger } from './core/logger';
 import { GameLoop } from './core/loop';
 import { TimeSystem } from './core/time';
-import { createHud } from './debug/hud';
+import { mountAppSettings } from './app/settings-bindings';
+import { createHud, hintIfSoftwareRenderer, showToast } from './debug/hud';
 import { createDebugPanel } from './debug/panel';
+import type { SettingsHandle } from './debug/settings';
 import { StatsCollector } from './debug/stats';
 import { PlayerController } from './player/controller';
 import { InputSource } from './player/input';
 import { createBackend, type BackendPreference, type FrameContext, type RenderPass } from './render/backend';
 import { GrassPass } from './render/passes/grass-pass';
 import { SkyPass } from './render/passes/sky-pass';
-import { WaterPass } from './render/passes/water-pass';
 import { TerrainPass } from './render/passes/terrain-pass';
+import { WaterPass } from './render/passes/water-pass';
 import { syncGlobals } from './render/shaders/globals';
 import { clamp } from './utils/math';
 import type { CameraState, FrameCounters } from './utils/types';
@@ -50,8 +39,8 @@ import { WindSystem } from './world/weather/wind';
 
 const log = createLogger('main');
 
-function parseBackendPreference(): BackendPreference {
-  const p = new URLSearchParams(window.location.search).get('backend');
+function parseBackendPreference(params: URLSearchParams): BackendPreference {
+  const p = params.get('backend');
   return p === 'webgl2' || p === 'webgpu' ? p : 'auto';
 }
 
@@ -59,22 +48,21 @@ async function bootstrap(): Promise<void> {
   const canvas = document.getElementById('view');
   if (!(canvas instanceof HTMLCanvasElement)) throw new Error('页面缺少 #view 画布');
 
+  const params = new URLSearchParams(window.location.search);
   const bus = new EventBus<EventMap>();
   const height = createHeightField(WORLD.terrain);
-  let quality: QualityPreset = QUALITY_PRESETS[DEFAULT_QUALITY];
-  let viewDistance: number = quality.terrainViewDistance;
+  const initialQuality = QUALITY_PRESETS[DEFAULT_QUALITY];
 
   // —— 渲染后端（自动 WebGPU → WebGL2 回退；?backend=webgl2 强制） ——
-  const backend = await createBackend(canvas, parseBackendPreference(), quality);
+  const backend = await createBackend(canvas, parseBackendPreference(params), initialQuality);
   log.info(`渲染后端就绪：${backend.caps.kind}（${backend.caps.adapterLabel}）`);
   bus.emit('backend:ready', { kind: backend.caps.kind });
 
-  // —— 时间 / 天体 / 天气 / 环境 / 风（M3：昼夜由时间系统驱动） ——
+  // —— 时间 / 天体 / 天气 / 环境 / 风 ——
   const env = createEnvironment();
   const time = new TimeSystem(TIME);
-  // 调试/截图用：?hour=22 直接跳到指定时刻（0..24）
-  const hourParam = Number(new URLSearchParams(window.location.search).get('hour'));
-  if (new URLSearchParams(window.location.search).has('hour') && Number.isFinite(hourParam)) time.jumpTo(hourParam);
+  const hourParam = Number(params.get('hour'));
+  if (params.has('hour') && Number.isFinite(hourParam)) time.jumpTo(hourParam);
   const weather = new WeatherSystem(WEATHER, WEATHER.defaultWeather);
   const celestial = createCelestial();
   const solarParams = { latitudeDeg: TIME.latitudeDeg, dayOfYear: TIME.dayOfYear, moonPhase: TIME.moonPhaseStart };
@@ -82,40 +70,31 @@ async function bootstrap(): Promise<void> {
   let windScale = 1;
   let waterLevel: number = WATER.waterLevel;
   let waveScale = 1;
+  let cloudsEnabled = true;
+  let fogEnabled = true;
 
-  // —— 天空 pass（必须最先绘制） ——
-  const skyPass = new SkyPass();
-  await skyPass.attach(backend);
-  backend.registerPass(skyPass);
-
-  // —— 地形流式 + 地形 pass ——
+  // —— 流式与渲染 pass：天空 → 地形 → 水 → 草 ——
   const streamer = new TerrainStreamer(WORLD.terrain, height, bus);
-  streamer.setLimits(viewDistance, quality.terrainMaxTiles);
-  const terrainPass = new TerrainPass(WORLD.terrain, height, bus, quality);
-  await terrainPass.attach(backend);
-  backend.registerPass(terrainPass);
-
-  // —— 草地：调度器 + 渲染 pass ——
-  let grassDensity = 1;
-  const grassScheduler = new GrassScheduler(GRASS, height, WORLD.terrain.seed, quality);
+  streamer.setLimits(initialQuality.terrainViewDistance, initialQuality.terrainMaxTiles);
+  const terrainPass = new TerrainPass(WORLD.terrain, height, bus, initialQuality);
+  const skyPass = new SkyPass();
+  const grassScheduler = new GrassScheduler(GRASS, height, WORLD.terrain.seed, initialQuality);
   grassScheduler.setWaterLevel(waterLevel, WATER.grassShoreMargin);
-  grassScheduler.setDensityScale(grassDensity);
   const grassPass = new GrassPass(grassScheduler, GRASS);
-  await grassPass.attach(backend);
-  backend.registerPass(grassPass);
-
-  // —— 水面 pass（监听 chunk 生命周期，仅对含水瓦片建网格） ——
   const waterPass = new WaterPass(WATER, height, bus);
-  await waterPass.attach(backend);
-  backend.registerPass(waterPass);
+  for (const pass of [skyPass, terrainPass, waterPass, grassPass]) {
+    await pass.attach(backend);
+    backend.registerPass(pass);
+  }
+  const passes: RenderPass[] = [skyPass, terrainPass, waterPass, grassPass];
 
   // —— 输入与玩家 ——
   let feelPreset: FeelPresetId = DEFAULT_FEEL_PRESET;
   let sensitivity = FEEL_PRESETS[feelPreset].mouseSensitivity;
   let sensitivityScale = 1;
+  let grassDensity = 1;
   const input = new InputSource(sensitivity * sensitivityScale, KEYMAP);
   input.attach(canvas);
-
   const spawn = findSpawnPoint(height, { ...SPAWN, waterLevel: WATER.waterLevel });
   const player = new PlayerController(feelPreset, height, spawn.x, spawn.z);
   log.info(`出生点 (${spawn.x.toFixed(1)}, ${spawn.z.toFixed(1)})，坡度 ${((height.sampleSlope(spawn.x, spawn.z) * 180) / Math.PI).toFixed(1)}°`);
@@ -124,20 +103,18 @@ async function bootstrap(): Promise<void> {
   player.setHeadBob(headBob);
   player.setWaterInteraction(waterLevel, WATER.wadeDepth, WATER.wadeSlow);
 
-  // —— HUD ——
+  // —— HUD / 统计 / 帧数据 ——
   const hud = createHud();
   hud.mount();
   input.onPointerLockChange((locked) => hud.setPointerLocked(locked));
-
-  // —— 统计 ——
-  const stats = new StatsCollector(600);
-
-  // —— 渲染帧数据（复用对象，避免每帧分配） ——
+  const stats = new StatsCollector(600, {
+    windowMs: AUTO_DEGRADE.windowMs,
+    p95ThresholdMs: AUTO_DEGRADE.p95ThresholdMs,
+    cooldownMs: AUTO_DEGRADE.cooldownMs,
+  });
   const cameraState: CameraState = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
   const counters: FrameCounters = { drawCalls: 0, triangles: 0, instances: 0, resourceBytes: 0 };
-  const passes: RenderPass[] = [skyPass, terrainPass, waterPass, grassPass];
   let aspect = 1;
-
   const resize = (): void => {
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
@@ -147,28 +124,81 @@ async function bootstrap(): Promise<void> {
   window.addEventListener('resize', resize);
   resize();
 
-  // —— 质量档切换（面板可调，无需重启） ——
+  // —— 质量档控制器（手动 + 自动降档） ——
   let panelRef: ReturnType<typeof createDebugPanel> | null = null;
-  const applyQuality = (id: QualityId): void => {
-    if (id === quality.id) return;
-    const from = quality.id;
-    quality = QUALITY_PRESETS[id];
-    viewDistance = quality.terrainViewDistance;
-    streamer.setLimits(viewDistance, quality.terrainMaxTiles);
-    grassScheduler.setQuality(quality);
-    backend.setQuality(quality);
-    terrainPass.setQuality(quality);
-    resize();
-    bus.emit('quality:changed', { from, to: id, reason: 'manual' });
-    panelRef?.setQuality(id);
-    log.info(`质量档位 → ${id}（视距 ${viewDistance} m，草半径 ${quality.grassRadius} m，上限 ${quality.grassMaxInstances} 株）`);
+  let settingsRef: SettingsHandle | null = null;
+  const qc = new QualityController(initialQuality, {
+    streamer,
+    grassScheduler,
+    backend,
+    terrainPass,
+    bus,
+    resize,
+    onChanged: (preset) => {
+      panelRef?.setQuality(preset.id);
+      settingsRef?.sync({ quality: preset.id, viewDistance: preset.terrainViewDistance });
+    },
+  });
+  if (params.get('autodegrade') === '0') qc.autoDegradeAllowed = false;
+  stats.onSustainedSlowP95((p95) => {
+    const before = qc.quality.id;
+    qc.handleSlow(p95);
+    const after = qc.quality.id;
+    if (after !== before) showToast(`检测到持续慢帧（P95 ${p95.toFixed(1)} ms），画质已自动降为「${QUALITY_LABELS[after]}」`, 4500);
+  });
+  const applyManualQuality = (id: QualityId): void => {
+    qc.autoDegradeAllowed = false; // 用户手动选档：本次会话不再自动降档（A8）
+    qc.apply(id, 'manual');
   };
 
+  // —— 共享设置器（面板与设置页复用同一套回调） ——
+  const setFov = (deg: number): void => {
+    fovDeg = clamp(deg, RENDER.fovMinDeg, RENDER.fovMaxDeg);
+    settingsRef?.sync({ fovDeg });
+  };
+  const setViewDistance = (m: number): void => {
+    qc.setViewDistance(clamp(m, TERRAIN_VIEW_DISTANCE_RANGE.min, TERRAIN_VIEW_DISTANCE_RANGE.max));
+    settingsRef?.sync({ viewDistance: qc.viewDistance });
+  };
+  const setSensitivity = (scale: number): void => {
+    sensitivityScale = clamp(scale, SENSITIVITY_RANGE.min, SENSITIVITY_RANGE.max);
+    input.setSensitivity(sensitivity * sensitivityScale);
+    settingsRef?.sync({ sensitivityScale });
+  };
+  const setHeadBob = (v: { enabled: boolean; scale: number }): void => {
+    headBob.enabled = v.enabled;
+    headBob.scale = clamp(v.scale, HEAD_BOB_SCALE_RANGE.min, HEAD_BOB_SCALE_RANGE.max);
+    player.setHeadBob(headBob);
+    settingsRef?.sync({ headBob: { ...headBob } });
+  };
+  const setFeelPreset = (id: FeelPresetId): void => {
+    feelPreset = id;
+    player.setFeelPreset(id);
+    sensitivity = FEEL_PRESETS[id].mouseSensitivity;
+    input.setSensitivity(sensitivity * sensitivityScale);
+    settingsRef?.sync({ feelPreset: id });
+    log.info(`手感预设 → ${id}`);
+  };
+  const setTimeScale = (scale: number): void => {
+    time.setScale(scale);
+    settingsRef?.sync({ timeScale: time.state.scale });
+    log.info(`时间倍率 → ${time.state.scale}×`);
+  };
+  const setCloudsEnabled = (on: boolean): void => {
+    cloudsEnabled = on;
+    settingsRef?.sync({ cloudsEnabled: on });
+  };
+  const setFogEnabled = (on: boolean): void => {
+    fogEnabled = on;
+    settingsRef?.sync({ fogEnabled: on });
+  };
+
+  // —— 调试面板（F3） ——
   const panel = createDebugPanel(
     {
-      quality: quality.id,
+      quality: qc.quality.id,
       fovDeg,
-      viewDistance,
+      viewDistance: qc.viewDistance,
       sensitivityScale,
       headBob: { ...headBob },
       feelPreset,
@@ -179,32 +209,16 @@ async function bootstrap(): Promise<void> {
       weather: weather.current,
       waterLevel,
       waveScale,
+      cloudsEnabled,
+      fogEnabled,
     },
     {
-      setQuality: (id) => applyQuality(id),
-      setFov: (deg) => {
-        fovDeg = clamp(deg, RENDER.fovMinDeg, RENDER.fovMaxDeg);
-      },
-      setViewDistance: (m) => {
-        viewDistance = clamp(m, TERRAIN_VIEW_DISTANCE_RANGE.min, TERRAIN_VIEW_DISTANCE_RANGE.max);
-        streamer.setLimits(viewDistance, quality.terrainMaxTiles);
-      },
-      setSensitivity: (scale) => {
-        sensitivityScale = clamp(scale, SENSITIVITY_RANGE.min, SENSITIVITY_RANGE.max);
-        input.setSensitivity(sensitivity * sensitivityScale);
-      },
-      setHeadBob: (v) => {
-        headBob.enabled = v.enabled;
-        headBob.scale = clamp(v.scale, HEAD_BOB_SCALE_RANGE.min, HEAD_BOB_SCALE_RANGE.max);
-        player.setHeadBob(headBob);
-      },
-      setFeelPreset: (id) => {
-        feelPreset = id;
-        player.setFeelPreset(id);
-        sensitivity = FEEL_PRESETS[id].mouseSensitivity;
-        input.setSensitivity(sensitivity * sensitivityScale);
-        log.info(`手感预设 → ${id}`);
-      },
+      setQuality: applyManualQuality,
+      setFov,
+      setViewDistance,
+      setSensitivity,
+      setHeadBob,
+      setFeelPreset,
       setWindScale: (scale) => {
         windScale = clamp(scale, WIND.strengthScaleRange.min, WIND.strengthScaleRange.max);
         wind.setStrengthScale(windScale);
@@ -212,6 +226,17 @@ async function bootstrap(): Promise<void> {
       setGrassDensity: (scale) => {
         grassDensity = clamp(scale, GRASS.densityScaleRange.min, GRASS.densityScaleRange.max);
         grassScheduler.setDensityScale(grassDensity);
+      },
+      setTimePaused: (paused) => {
+        if (paused) time.pause();
+        else time.resume();
+      },
+      setTimeScale,
+      jumpTime: (hours) => time.jumpTo(hours),
+      setWeather: (id: WeatherId) => {
+        weather.setWeather(id);
+        bus.emit('weather:changed', { to: id });
+        log.info(`天气 → ${WEATHER.presets[id].label}（${WEATHER.blendSec}s 过渡）`);
       },
       setWaterLevel: (level) => {
         waterLevel = clamp(level, WATER.levelRange.min, WATER.levelRange.max);
@@ -223,25 +248,39 @@ async function bootstrap(): Promise<void> {
       setWaveScale: (scale) => {
         waveScale = clamp(scale, WATER.strengthScaleRange.min, WATER.strengthScaleRange.max);
       },
-      setTimePaused: (paused) => {
-        if (paused) time.pause();
-        else time.resume();
-      },
-      setTimeScale: (scale) => {
-        time.setScale(scale);
-        log.info(`时间倍率 → ${time.state.scale}×`);
-      },
-      jumpTime: (hours) => {
-        time.jumpTo(hours);
-      },
-      setWeather: (id: WeatherId) => {
-        weather.setWeather(id);
-        bus.emit('weather:changed', { to: id });
-        log.info(`天气 → ${WEATHER.presets[id].label}（${WEATHER.blendSec}s 过渡）`);
-      },
+      setCloudsEnabled,
+      setFogEnabled,
     },
   );
   panelRef = panel;
+
+  // —— Esc 设置页（拟物半透明覆盖层；打开时释放指针锁定） ——
+  const settings = mountAppSettings({
+    read: () => ({
+      quality: qc.quality.id,
+      fovDeg,
+      viewDistance: qc.viewDistance,
+      sensitivityScale,
+      feelPreset,
+      timeScale: time.state.scale,
+      headBob: { ...headBob },
+      cloudsEnabled,
+      fogEnabled,
+    }),
+    onOpen: () => {
+      if (document.pointerLockElement) document.exitPointerLock();
+    },
+    setQuality: applyManualQuality,
+    setFov,
+    setViewDistance,
+    setSensitivity,
+    setFeelPreset,
+    setTimeScale,
+    setHeadBob,
+    setCloudsEnabled,
+    setFogEnabled,
+  });
+  settingsRef = settings;
 
   window.addEventListener('keydown', (e) => {
     if (e.code === 'F3') {
@@ -268,14 +307,14 @@ async function bootstrap(): Promise<void> {
       grassScheduler.update(player.state.x, player.state.z);
     },
     (alpha, frameDtSec) => {
+      const quality = qc.quality;
       player.getCameraState(alpha, cameraState);
-      counters.drawCalls = 0;
-      counters.triangles = 0;
-      counters.instances = 0;
-      counters.resourceBytes = 0;
+      Object.assign(counters, { drawCalls: 0, triangles: 0, instances: 0, resourceBytes: 0 });
 
       computeCelestial(time.state.hours, solarParams, celestial);
       evaluateEnvironment(celestial, weather.weights, env);
+      if (!cloudsEnabled) env.cloudCoverage = 0;
+      if (!fogEnabled) env.fogDensity = 0;
       syncGlobals({
         elapsedSec,
         env,
@@ -290,7 +329,7 @@ async function bootstrap(): Promise<void> {
       const frame: FrameContext = {
         camera: cameraState,
         fovDeg,
-        viewDistance,
+        viewDistance: qc.viewDistance,
         aspect,
         env,
         elapsedSec,
@@ -310,35 +349,15 @@ async function bootstrap(): Promise<void> {
         const st = streamer.stats;
         const gst = grassScheduler.stats;
         panel.update({
-          snapshot: stats.snapshot,
-          tilesRendered: st.rendered,
-          tilesBuilt: terrainPass.builtCount,
-          pendingTiles: terrainPass.pendingCount,
-          levels: st.levels,
-          x: s.x,
-          z: s.z,
-          y: s.y,
+          snapshot: stats.snapshot, tilesRendered: st.rendered, tilesBuilt: terrainPass.builtCount,
+          pendingTiles: terrainPass.pendingCount, levels: st.levels, x: s.x, z: s.z, y: s.y,
           chunkLabel: `${Math.floor(s.x / minTile)} / ${Math.floor(s.z / minTile)}`,
-          backendKind: backend.caps.kind,
-          adapterLabel: backend.caps.adapterLabel,
-          fovDeg,
-          viewDistance,
-          sensitivityScale,
-          quality: quality.id,
-          feelPreset,
-          headBob: { ...headBob },
-          windScale,
-          grassDensity,
-          grassInstances: gst.instances,
-          grassPending: gst.pendingBlocks,
-          hours: time.state.hours,
-          day: time.state.day,
-          timeScale: time.state.scale,
-          timePaused: time.state.paused,
-          weather: weather.current,
-          waterLevel,
-          waveScale,
-          waterTiles: waterPass.stats.tiles,
+          backendKind: backend.caps.kind, adapterLabel: backend.caps.adapterLabel, fovDeg, viewDistance: qc.viewDistance,
+          sensitivityScale, quality: quality.id, feelPreset, headBob: { ...headBob }, windScale, grassDensity,
+          grassInstances: gst.instances, grassPending: gst.pendingBlocks, hours: time.state.hours, day: time.state.day,
+          sunAltitudeDeg: celestial.sunAltitudeDeg, timeScale: time.state.scale, timePaused: time.state.paused,
+          weather: weather.current, waterLevel, waveScale, waterTiles: waterPass.stats.tiles,
+          cloudsEnabled, fogEnabled,
         });
       }
     },
@@ -346,15 +365,16 @@ async function bootstrap(): Promise<void> {
 
   const bootEl = document.getElementById('boot');
   if (bootEl) bootEl.remove();
-
   loop.start();
-  log.info('M3.5 启动完成：昼夜天空 + 草地风场 + 水域（点击画面漫游，F3 调试面板）');
+  log.info('M4 启动完成：昼夜天空/云、草地风场、水域、自动降档与设置页（点击画面漫游，F3 调试面板，Esc 设置）');
+  if (hintIfSoftwareRenderer(backend.caps.adapterLabel, backend.caps.kind)) log.warn(`检测到软件渲染：${backend.caps.adapterLabel}`);
 
   window.addEventListener('beforeunload', () => {
     loop.stop();
     input.detach();
     hud.dispose();
     panel.dispose();
+    settings.dispose();
     skyPass.dispose();
     waterPass.dispose();
     grassPass.dispose();

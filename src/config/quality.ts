@@ -94,3 +94,13 @@ export const QUALITY_ORDER: readonly QualityId[] = ['low', 'medium', 'high', 'ul
 
 /** A5：画面优先，默认高档 */
 export const DEFAULT_QUALITY: QualityId = 'high';
+
+/** M4：自动降档阈值（M0 5.6）：P95 帧时间连续超过阈值 windowMs 毫秒 → 降一档 */
+export const AUTO_DEGRADE = {
+  /** 持续慢帧窗口（毫秒） */
+  windowMs: 2000,
+  /** P95 帧时间阈值（毫秒，等效 50 FPS） */
+  p95ThresholdMs: 20,
+  /** 两次自动降档的最小间隔（毫秒） */
+  cooldownMs: 5000,
+} as const;

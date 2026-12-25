@@ -11,9 +11,10 @@
 import type { QualityPreset } from '../../config/quality';
 import type { GrassConfig } from '../../config/world';
 import { TaskQueue } from '../../utils/async';
+import { ObjectPool } from '../../core/pool';
 import { clamp } from '../../utils/math';
 import type { HeightField } from '../terrain/height';
-import { GRASS_INSTANCE_STRIDE, scatterGrassBlock } from './scatter';
+import { GRASS_INSTANCE_STRIDE, scatterGrassBlock, type GrassBuffer } from './scatter';
 
 export interface GrassStats {
   /** 当前实例数（已拼入上传缓冲） */
@@ -32,7 +33,9 @@ interface RingChoice {
 }
 
 export class GrassScheduler {
-  private readonly blocks = new Map<string, Float32Array>();
+  private readonly blocks = new Map<string, GrassBuffer>();
+  /** M4：草块数据缓冲对象池（淘汰块归还、新块复用，降低 GC 抖动） */
+  private readonly bufferPool = new ObjectPool<Float32Array>(() => new Float32Array(0));
   private readonly queue = new TaskQueue();
   private active: string[] = [];
   private readonly activeSet = new Set<string>();
@@ -203,6 +206,7 @@ export class GrassScheduler {
   private buildBlock(key: string, ix: number, iz: number, density: number): void {
     if (!this.pendingKeys.delete(key)) return; // 已失效或已生成
     if (this.blocks.has(key)) return;
+    const scratch = this.bufferPool.acquire();
     const buf = scatterGrassBlock(
       {
         blockIx: ix,
@@ -214,8 +218,9 @@ export class GrassScheduler {
       },
       this.height,
       this.cfg,
+      scratch,
     );
-    this.blocks.set(key, buf.data);
+    this.blocks.set(key, buf);
     this.pendingActive = Math.max(0, this.pendingActive - 1);
     // 若生成期间集合已变化，只有仍活动的块才触发重拼
     if (this.activeSet.has(key)) this.dirty = true;
@@ -226,7 +231,7 @@ export class GrassScheduler {
     let total = 0;
     for (const key of this.active) {
       const b = this.blocks.get(key);
-      if (b) total += b.length;
+      if (b) total += b.count * GRASS_INSTANCE_STRIDE;
     }
     if (total === 0) {
       this.mergedCount = 0;
@@ -244,8 +249,9 @@ export class GrassScheduler {
     for (const key of this.active) {
       const b = this.blocks.get(key);
       if (!b) continue;
-      dst.set(b, off);
-      off += b.length;
+      const len = b.count * GRASS_INSTANCE_STRIDE;
+      dst.set(b.data.subarray(0, len), off);
+      off += len;
     }
     this.mergedCount = Math.floor(off / GRASS_INSTANCE_STRIDE);
     this.dirty = false;
@@ -256,7 +262,11 @@ export class GrassScheduler {
     if (this.blocks.size <= this.cfg.maxCachedBlocks) return;
     for (const key of [...this.blocks.keys()]) {
       if (this.blocks.size <= this.cfg.maxCachedBlocks) break;
-      if (!this.activeSet.has(key) && !this.pendingKeys.has(key)) this.blocks.delete(key);
+      if (!this.activeSet.has(key) && !this.pendingKeys.has(key)) {
+        const b = this.blocks.get(key);
+        if (b) this.bufferPool.release(b.data);
+        this.blocks.delete(key);
+      }
     }
   }
 

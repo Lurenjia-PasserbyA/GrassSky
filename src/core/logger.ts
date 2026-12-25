@@ -75,3 +75,30 @@ export function recentLogs(limit = 50): LogEntry[] {
   }
   return out;
 }
+
+/** 导出全部环形缓冲日志为纯文本（每行：时间戳 级别 [模块] 消息），供设置页"导出日志"下载 */
+export function exportLogsText(): string {
+  const all = recentLogs(CAPACITY);
+  const lines = all.map((e) => {
+    const t = new Date(typeof performance !== 'undefined' ? performance.timeOrigin + e.timeMs : e.timeMs);
+    const hh = String(t.getHours()).padStart(2, '0');
+    const mm = String(t.getMinutes()).padStart(2, '0');
+    const ss = String(t.getSeconds()).padStart(2, '0');
+    const ms = String(t.getMilliseconds()).padStart(3, '0');
+    return `${hh}:${mm}:${ss}.${ms} ${e.level.toUpperCase().padEnd(5)} [${e.module}] ${e.message}`;
+  });
+  return lines.join('\n') + '\n';
+}
+
+
+/** 在浏览器中把日志导出为 .txt 下载（设置页"导出日志"按钮；非浏览器环境为空操作） */
+export function downloadLogs(): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+  const blob = new Blob([exportLogsText()], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `grasssky-log-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

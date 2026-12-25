@@ -10,7 +10,7 @@ export interface HudOverlay {
 }
 
 const HINT_TEXT =
-  '点击画面 开始漫游 · WASD 移动 / 鼠标转向 / Shift 冲刺 / C 慢走 / 空格 跳跃 / F3 调试面板';
+  '点击画面 开始漫游 · WASD 移动 / 鼠标转向 / Shift 冲刺 / C 慢走 / 空格 跳跃 / F3 调试面板 / Esc 设置';
 
 export function createHud(): HudOverlay {
   const root = document.createElement('div');
@@ -39,4 +39,23 @@ export function createHud(): HudOverlay {
       root.remove();
     },
   };
+}
+
+/** 屏幕下方临时提示条（软件渲染检测、自动降档等） */
+export function showToast(text: string, ms = 6000): void {
+  const box = document.createElement('div');
+  box.className = 'gs-toast';
+  box.textContent = text;
+  document.body.appendChild(box);
+  window.setTimeout(() => box.remove(), ms);
+}
+
+
+/** 检测到软件渲染（SwiftShader / llvmpipe 等）时延迟弹出提示条 */
+export function hintIfSoftwareRenderer(adapterLabel: string, kind: string): boolean {
+  if (!/swiftshader|llvmpipe|software|basic render/i.test(adapterLabel)) return false;
+  window.setTimeout(() => {
+    showToast(`检测到软件渲染（${kind} · ${adapterLabel}）：帧率会很低，持续慢帧时会自动降档；建议使用带 GPU 的浏览器`, 9000);
+  }, 600);
+  return true;
 }
