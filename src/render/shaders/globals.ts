@@ -46,6 +46,17 @@ export const G = {
   /** 天球旋转角（弧度）与月亮被照亮比例（0..1） */
   siderealAngle: uniform(0),
   moonIllumination: uniform(1),
+  /** 天极方向（北天极 P = (0, sin lat, -cos lat)）与银河带法线 */
+  pole: uniform(new Vector3(0, 0.5075, -0.8616)),
+  galaxyNormal: uniform(new Vector3(0.46, 0.34, -0.82).normalize()),
+  /** 月相缺口偏移方向（垂直于月亮方向） */
+  moonPerp: uniform(new Vector3(1, 0, 0)),
+  /** 天空 pass 每帧写入的相机基向量与投影参数（用于从像素反推视线方向） */
+  skyRight: uniform(new Vector3(1, 0, 0)),
+  skyUp: uniform(new Vector3(0, 1, 0)),
+  skyFwd: uniform(new Vector3(0, 0, -1)),
+  skyTanHalfFov: uniform(0.7),
+  skyAspect: uniform(1.6),
 };
 
 export interface GlobalsFrameInput {
@@ -91,4 +102,25 @@ export function syncGlobals(i: GlobalsFrameInput): void {
   G.grassFadeStart.value = i.grassRadius * 0.8;
   G.siderealAngle.value = i.siderealAngle;
   G.moonIllumination.value = i.moonIllumination;
+  // 月亮圆盘相位缺口方向：cross(moonDir, up)，月亮接近天顶时退回 +X
+  const mx = e.moonDir.x;
+  const my = e.moonDir.y;
+  const mz = e.moonDir.z;
+  let px = mz; // cross((mx,my,mz),(0,1,0)) = (mz*1 - 0, 0 - 0, 0 - mx) = (mz, 0, -mx)
+  let pz = -mx;
+  const pl = Math.hypot(px, pz);
+  if (pl < 1e-4) {
+    px = 1;
+    pz = 0;
+  } else {
+    px /= pl;
+    pz /= pl;
+  }
+  G.moonPerp.value.set(px, 0, pz);
+  void my;
+}
+
+/** 设置天极方向（纬度，弧度）：由主入口/天空 pass 初始化时调用一次 */
+export function setSkyLatitude(latRad: number): void {
+  G.pole.value.set(0, Math.sin(latRad), -Math.cos(latRad));
 }

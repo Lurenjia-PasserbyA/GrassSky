@@ -201,3 +201,74 @@ export const WATER: WaterConfig = {
   levelRange: { min: -40, max: 12, step: 0.5 },
   strengthScaleRange: { min: 0, max: 3, step: 0.1 },
 };
+
+
+// ============================================================================
+// M3：昼夜时间系统 + 天气档位（A3/A4）
+// ============================================================================
+export interface TimeConfig {
+  /** 开局时刻（小时，0..24）：07:00 清晨 */
+  readonly startHour: number;
+  /** 1× 速度下，一昼夜对应的真实分钟数 */
+  readonly dayLengthMinutes: number;
+  readonly scaleMin: number;
+  readonly scaleMax: number;
+  readonly scaleDefault: number;
+  /** 观测纬度（度）：北纬 30.5°（成都附近） */
+  readonly latitudeDeg: number;
+  /** 年积日：春分附近（3 月 21 日，δ≈0°） */
+  readonly dayOfYear: number;
+  /** 月亮初始相位（0 新月、0.5 满月） */
+  readonly moonPhaseStart: number;
+  /** 面板跳转时刻滑块步长（小时） */
+  readonly jumpStepHours: number;
+  /** 面板倍率滑块档位（对数分布） */
+  readonly scaleSteps: readonly number[];
+}
+
+export const TIME: TimeConfig = {
+  startHour: 7,
+  dayLengthMinutes: 20,
+  scaleMin: 0.1,
+  scaleMax: 100,
+  scaleDefault: 1,
+  latitudeDeg: 30.5,
+  dayOfYear: 80,
+  moonPhaseStart: 0.5,
+  jumpStepHours: 0.25,
+  scaleSteps: [0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50, 100],
+};
+
+export type WeatherId = 'clear' | 'mist' | 'overcast';
+
+export interface WeatherPreset {
+  readonly id: WeatherId;
+  readonly label: string;
+  /** 雾密度倍率 */
+  readonly fogDensityScale: number;
+  /** 太阳直射 / 天空亮度衰减（0..1） */
+  readonly sunScale: number;
+  /** 云量 0..1 */
+  readonly cloudCoverage: number;
+  /** 星空可见度 0..1 */
+  readonly starVisible: number;
+}
+
+export interface WeatherConfig {
+  readonly presets: Readonly<Record<WeatherId, WeatherPreset>>;
+  readonly ids: readonly WeatherId[];
+  /** 默认过渡时长（秒） */
+  readonly blendSec: number;
+  readonly defaultWeather: WeatherId;
+}
+
+export const WEATHER: WeatherConfig = {
+  presets: {
+    clear: { id: 'clear', label: '晴', fogDensityScale: 1, sunScale: 1, cloudCoverage: 0.22, starVisible: 1 },
+    mist: { id: 'mist', label: '薄雾', fogDensityScale: 3.2, sunScale: 0.72, cloudCoverage: 0.45, starVisible: 0.3 },
+    overcast: { id: 'overcast', label: '阴', fogDensityScale: 2.4, sunScale: 0.45, cloudCoverage: 0.94, starVisible: 0.08 },
+  },
+  ids: ['clear', 'mist', 'overcast'],
+  blendSec: 3,
+  defaultWeather: 'clear',
+};

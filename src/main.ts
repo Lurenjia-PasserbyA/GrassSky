@@ -21,10 +21,11 @@ import {
   type QualityPreset,
 } from './config/quality';
 import { RENDER } from './config/render';
-import { GRASS, SPAWN, WATER, WIND, WORLD } from './config/world';
+import { GRASS, SPAWN, TIME, WATER, WEATHER, WIND, WORLD, type WeatherId } from './config/world';
 import { EventBus, type EventMap } from './core/events';
 import { createLogger } from './core/logger';
 import { GameLoop } from './core/loop';
+import { TimeSystem } from './core/time';
 import { createHud } from './debug/hud';
 import { createDebugPanel } from './debug/panel';
 import { StatsCollector } from './debug/stats';
@@ -32,15 +33,18 @@ import { PlayerController } from './player/controller';
 import { InputSource } from './player/input';
 import { createBackend, type BackendPreference, type FrameContext, type RenderPass } from './render/backend';
 import { GrassPass } from './render/passes/grass-pass';
+import { SkyPass } from './render/passes/sky-pass';
 import { TerrainPass } from './render/passes/terrain-pass';
 import { syncGlobals } from './render/shaders/globals';
 import { clamp } from './utils/math';
 import type { CameraState, FrameCounters } from './utils/types';
 import { GrassScheduler } from './world/grass/schedule';
-import { createEnvironment, writeStaticDayEnvironment } from './world/sky/environment';
+import { createEnvironment, evaluateEnvironment } from './world/sky/environment';
+import { computeCelestial, createCelestial } from './world/sky/solar';
 import { createHeightField } from './world/terrain/height';
 import { findSpawnPoint } from './world/terrain/spawn';
 import { TerrainStreamer } from './world/terrain/streamer';
+import { WeatherSystem } from './world/weather/weather';
 import { WindSystem } from './world/weather/wind';
 
 const log = createLogger('main');
@@ -64,12 +68,23 @@ async function bootstrap(): Promise<void> {
   log.info(`渲染后端就绪：${backend.caps.kind}（${backend.caps.adapterLabel}）`);
   bus.emit('backend:ready', { kind: backend.caps.kind });
 
-  // —— 环境与风（M2：静态白昼环境；M3 起由时间/天气驱动） ——
+  // —— 时间 / 天体 / 天气 / 环境 / 风（M3：昼夜由时间系统驱动） ——
   const env = createEnvironment();
-  writeStaticDayEnvironment(env);
+  const time = new TimeSystem(TIME);
+  // 调试/截图用：?hour=22 直接跳到指定时刻（0..24）
+  const hourParam = Number(new URLSearchParams(window.location.search).get('hour'));
+  if (new URLSearchParams(window.location.search).has('hour') && Number.isFinite(hourParam)) time.jumpTo(hourParam);
+  const weather = new WeatherSystem(WEATHER, WEATHER.defaultWeather);
+  const celestial = createCelestial();
+  const solarParams = { latitudeDeg: TIME.latitudeDeg, dayOfYear: TIME.dayOfYear, moonPhase: TIME.moonPhaseStart };
   const wind = new WindSystem(WIND, WORLD.terrain.seed);
   let windScale = 1;
   const waterLevel: number = WATER.waterLevel;
+
+  // —— 天空 pass（必须最先绘制） ——
+  const skyPass = new SkyPass();
+  await skyPass.attach(backend);
+  backend.registerPass(skyPass);
 
   // —— 地形流式 + 地形 pass ——
   const streamer = new TerrainStreamer(WORLD.terrain, height, bus);
@@ -113,7 +128,7 @@ async function bootstrap(): Promise<void> {
   // —— 渲染帧数据（复用对象，避免每帧分配） ——
   const cameraState: CameraState = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
   const counters: FrameCounters = { drawCalls: 0, triangles: 0, instances: 0, resourceBytes: 0 };
-  const passes: RenderPass[] = [terrainPass, grassPass];
+  const passes: RenderPass[] = [skyPass, terrainPass, grassPass];
   let aspect = 1;
 
   const resize = (): void => {
@@ -152,6 +167,9 @@ async function bootstrap(): Promise<void> {
       feelPreset,
       windScale,
       grassDensity,
+      timeScale: time.state.scale,
+      timePaused: time.state.paused,
+      weather: weather.current,
     },
     {
       setQuality: (id) => applyQuality(id),
@@ -186,6 +204,22 @@ async function bootstrap(): Promise<void> {
         grassDensity = clamp(scale, GRASS.densityScaleRange.min, GRASS.densityScaleRange.max);
         grassScheduler.setDensityScale(grassDensity);
       },
+      setTimePaused: (paused) => {
+        if (paused) time.pause();
+        else time.resume();
+      },
+      setTimeScale: (scale) => {
+        time.setScale(scale);
+        log.info(`时间倍率 → ${time.state.scale}×`);
+      },
+      jumpTime: (hours) => {
+        time.jumpTo(hours);
+      },
+      setWeather: (id: WeatherId) => {
+        weather.setWeather(id);
+        bus.emit('weather:changed', { to: id });
+        log.info(`天气 → ${WEATHER.presets[id].label}（${WEATHER.blendSec}s 过渡）`);
+      },
     },
   );
   panelRef = panel;
@@ -207,6 +241,8 @@ async function bootstrap(): Promise<void> {
     { fixedDt, maxStepsPerFrame: 5 },
     (dt) => {
       elapsedSec += dt;
+      time.update(dt);
+      weather.update(dt);
       wind.update(elapsedSec);
       player.fixedUpdate(dt, input.consumeMove(), input.consumeLook());
       streamer.update(player.state.x, player.state.z, dt);
@@ -219,14 +255,16 @@ async function bootstrap(): Promise<void> {
       counters.instances = 0;
       counters.resourceBytes = 0;
 
+      computeCelestial(time.state.hours, solarParams, celestial);
+      evaluateEnvironment(celestial, weather.weights, env);
       syncGlobals({
         elapsedSec,
         env,
         wind: wind.state,
         grassRadius: quality.grassRadius,
         waterLevel,
-        siderealAngle: 0,
-        moonIllumination: 1,
+        siderealAngle: celestial.siderealAngle,
+        moonIllumination: celestial.moonIllumination,
       });
 
       const frame: FrameContext = {
@@ -273,6 +311,11 @@ async function bootstrap(): Promise<void> {
           grassDensity,
           grassInstances: gst.instances,
           grassPending: gst.pendingBlocks,
+          hours: time.state.hours,
+          day: time.state.day,
+          timeScale: time.state.scale,
+          timePaused: time.state.paused,
+          weather: weather.current,
         });
       }
     },
@@ -282,13 +325,14 @@ async function bootstrap(): Promise<void> {
   if (bootEl) bootEl.remove();
 
   loop.start();
-  log.info('M2 启动完成：点击画面进入漫游（F3 调试面板）');
+  log.info('M3 启动完成：昼夜循环 + 天空星空（点击画面漫游，F3 调试面板）');
 
   window.addEventListener('beforeunload', () => {
     loop.stop();
     input.detach();
     hud.dispose();
     panel.dispose();
+    skyPass.dispose();
     grassPass.dispose();
     grassScheduler.dispose();
     terrainPass.dispose();

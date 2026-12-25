@@ -19,7 +19,8 @@ import {
   type FeelPresetId,
 } from '../config/controls';
 import type { BackendKind } from '../utils/types';
-import { GRASS, WIND } from '../config/world';
+import { formatHours } from '../core/time';
+import { GRASS, TIME, WEATHER, WIND, type WeatherId } from '../config/world';
 import type { StatsSnapshot } from './stats';
 import { buttonGroup, el, infoRow, sliderRow, statCell, switchRow } from './widgets';
 
@@ -34,6 +35,14 @@ export interface PanelHandlers {
   setWindScale(scale: number): void;
   /** M2：草密度倍率 */
   setGrassDensity(scale: number): void;
+  /** M3：暂停/继续时间流动 */
+  setTimePaused(paused: boolean): void;
+  /** M3：时间倍率（1× = 一昼夜 TIME.dayLengthMinutes 分钟） */
+  setTimeScale(scale: number): void;
+  /** M3：跳转到一天内指定时刻（小时） */
+  jumpTime(hours: number): void;
+  /** M3/M4：切换天气档（带过渡） */
+  setWeather(id: WeatherId): void;
 }
 
 export interface PanelInit {
@@ -45,6 +54,9 @@ export interface PanelInit {
   feelPreset: FeelPresetId;
   windScale: number;
   grassDensity: number;
+  timeScale: number;
+  timePaused: boolean;
+  weather: WeatherId;
 }
 
 export interface PanelStateInfo {
@@ -69,6 +81,11 @@ export interface PanelStateInfo {
   grassDensity: number;
   grassInstances: number;
   grassPending: number;
+  hours: number;
+  day: number;
+  timeScale: number;
+  timePaused: boolean;
+  weather: WeatherId;
 }
 
 export interface DebugPanelHandle {
@@ -112,6 +129,7 @@ export function createDebugPanel(init: PanelInit, handlers: PanelHandlers): Debu
   const cardWorld = el('section', 'gs-card gs-card--metal');
   const outPos = infoRow(cardWorld, '坐标');
   const outChunk = infoRow(cardWorld, '区块 64m');
+  const outTime = infoRow(cardWorld, '时刻');
   const outGrass = infoRow(cardWorld, '草实例');
   const outBackend = infoRow(cardWorld, '渲染后端');
   const outMem = infoRow(cardWorld, '显存估算');
@@ -186,6 +204,41 @@ export function createDebugPanel(init: PanelInit, handlers: PanelHandlers): Debu
     (v) => handlers.setGrassDensity(v),
   );
 
+  // —— M3：时间与天气 ——
+  const timeStepIdx = (scale: number): number => {
+    let best = 0;
+    for (let i = 1; i < TIME.scaleSteps.length; i++) {
+      if (Math.abs(TIME.scaleSteps[i]! - scale) < Math.abs(TIME.scaleSteps[best]! - scale)) best = i;
+    }
+    return best;
+  };
+  const timeSlider = sliderRow(
+    cardCtrl,
+    '跳转时刻',
+    { min: 0, max: 24, step: TIME.jumpStepHours, value: 12, format: (v) => formatHours(v) },
+    (v) => handlers.jumpTime(v),
+  );
+  const timeScaleSlider = sliderRow(
+    cardCtrl,
+    '时间倍率',
+    {
+      min: 0,
+      max: TIME.scaleSteps.length - 1,
+      step: 1,
+      value: timeStepIdx(init.timeScale),
+      format: (v) => `${TIME.scaleSteps[Math.round(v)]}×`,
+    },
+    (v) => handlers.setTimeScale(TIME.scaleSteps[Math.round(v)]!),
+  );
+  const pauseSwitch = switchRow(cardCtrl, '暂停时间', init.timePaused, (checked) => handlers.setTimePaused(checked));
+  const weatherGroup = buttonGroup<WeatherId>(
+    cardCtrl,
+    '天气',
+    WEATHER.ids.map((id) => ({ id, label: WEATHER.presets[id].label })),
+    init.weather,
+    (id) => handlers.setWeather(id),
+  );
+
   const bobState = { ...init.headBob };
   const bobSwitch = switchRow(cardCtrl, '头部晃动', bobState.enabled, (checked) => {
     bobState.enabled = checked;
@@ -257,6 +310,11 @@ export function createDebugPanel(init: PanelInit, handlers: PanelHandlers): Debu
           : 'LOD 分布 —';
       outPos.textContent = `x ${info.x.toFixed(1)}  y ${info.y.toFixed(1)}  z ${info.z.toFixed(1)}`;
       outChunk.textContent = info.chunkLabel;
+      outTime.textContent = `${formatHours(info.hours)} · 第 ${info.day + 1} 天`;
+      timeSlider.sync(info.hours);
+      timeScaleSlider.sync(timeStepIdx(info.timeScale));
+      pauseSwitch.checked = info.timePaused;
+      weatherGroup.setActive(info.weather);
       outGrass.textContent = `${(info.grassInstances / 1000).toFixed(1)}k 株${info.grassPending > 0 ? ` · 待建 ${info.grassPending} 块` : ''}`;
       outBackend.textContent = `${info.backendKind} · ${info.adapterLabel}`;
       outMem.textContent = `${(s.counters.resourceBytes / (1024 * 1024)).toFixed(1)} MB · ${s.counters.drawCalls} draw · ${(s.counters.triangles / 1000).toFixed(0)}k 三角`;

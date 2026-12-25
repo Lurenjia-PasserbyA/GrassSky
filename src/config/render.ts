@@ -23,6 +23,10 @@ export const RENDER = {
   // M3 天空基色（sRGB）
   skyDayZenith: '#3f74c4',
   skyDayHorizon: '#b9d8f2',
+  skyDuskZenith: '#27356b',
+  skyDuskHorizon: '#f2995a',
+  skyNightZenith: '#050a17',
+  skyNightHorizon: '#111d33',
 
   // 固定太阳（M1 静态；M3 由时间系统驱动）
   sunDir: { x: 0.42, y: 0.72, z: 0.35 },
@@ -43,6 +47,14 @@ export const RENDER = {
   grassDeepColor: '#2f4d1c',
 
   // 雾（距离 × 高度衰减）
+  // 昼夜色板（M3）：太阳低角度暖色 / 月亮冷色 / 夜间环境光与雾
+  sunLowColor: '#ff9d5c',
+  moonColor: '#a8c0e8',
+  skyAmbientNight: '#24324f',
+  groundAmbientNight: '#0b1016',
+  fogNightColor: '#0c1422',
+  moonIntensityMax: 0.24,
+
   fogColor: '#b7cfe4',
   fogDensity: 0.00024,
   fogHeightFalloff: 300,
